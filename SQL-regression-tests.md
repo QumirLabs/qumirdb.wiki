@@ -1,11 +1,11 @@
 # SQL query regression tests
 
-The suite runner was introduced in [PR #101](https://github.com/resetius/qumirdb/pull/101). [PR #105](https://github.com/resetius/qumirdb/pull/105) adds the TPC-H/TPC-DS suites, preserves their AST checks, and allows duplicate output column names. This page covers both changes.
+The suite runner was introduced in [PR #101](https://github.com/resetius/qumirdb/pull/101). [PR #105](https://github.com/resetius/qumirdb/pull/105) adds the TPC-H/TPC-DS suites, execution settings at suite/case scope, and duplicate output column support. [PR #107](https://github.com/resetius/qumirdb/pull/107) adds persistent JIT caching and diagnostics.
 
 `test_reg` uses one `TQueryCase` and one `RegQuery` check for SQL cases. A case
 without table bindings checks its raw logical plan. A case with table bindings
-checks the optimized logical plan and the query result, running through the
-native Parquet source and scheduler. Existing AST goldens remain separate parser
+checks the optimized logical plan and, when execution is enabled, the query
+result through the native Parquet source and scheduler. Existing AST goldens remain separate parser
 checks, including when their SQL files are migrated to suites. Each SQL file gets
 one AST check regardless of its execution variants; new suites need not have AST
 goldens.
@@ -21,24 +21,21 @@ LIMIT/OFFSET, duplicate rows, self joins, and an empty-table override. They run
 with fixed fixture statistics in the single-threaded and threaded schedulers.
 There is no join-order matrix applied to the whole suite.
 
-The `tpch` and `tpcds` suites execute the existing benchmark queries in both
-schedulers: 22 TPC-H queries and 103 TPC-DS statements. Each fixture contains at
+The `tpch` and `tpcds` suites check optimized plans for 22 TPC-H queries and
+103 TPC-DS statements. They set `"execute": false`, so each SQL case has one
+`plan` check using real schemas and statistics. Each fixture contains at
 most ten rows sampled from the local benchmark Parquet files, with the original
 column names, integer widths, and nullability. DATE32 values use Qumir's `i32`
 days-since-epoch representation, matching the production Parquet source's schema
 boundary. Statistics are computed for these small inputs. The four TPC-DS cases
 that previously contained two statements now have one SQL file per statement,
-so both parts are executed. Fixture provenance is recorded in each suite's README.
+so both parts are checked. Fixture provenance is recorded in each suite's README.
 
-The benchmark goldens in PR #105 capture the QumirDB behavior observed during its validation. An independent DuckDB
-row comparison on the same samples matched 94 of the 125 queries and found 31
-existing differences involving aggregates on empty inputs and empty grouping
-sets. For example, TPC-H q6 returns no rows in QumirDB, while DuckDB returns one
-NULL aggregate row; the same QumirDB result was confirmed through the CLI.
-Correcting that SQL behavior will require reviewing and recanonizing the affected
-result goldens. The suites still optimize, lower, compile, and execute every query.
-
-The empty-input aggregate behavior is tracked in [#102](https://github.com/resetius/qumirdb/issues/102). Related issue [#103](https://github.com/resetius/qumirdb/issues/103) tracks correlated `COUNT(*)` returning NULL instead of zero for unmatched rows.
+TPC-H/TPC-DS result goldens are omitted while execution is disabled. A case can
+enable execution and create its result expectation through `--canonize`.
+Review those rows against the intended SQL semantics: [#102](https://github.com/resetius/qumirdb/issues/102)
+tracks empty-input aggregate behavior, and [#103](https://github.com/resetius/qumirdb/issues/103)
+tracks correlated `COUNT(*)` returning NULL instead of zero for unmatched rows.
 
 ## Files and table mapping
 
@@ -83,8 +80,19 @@ its suite. Default SQL table bindings are merged with case overrides; multiple
 table names can refer to one fixture. Aliases and CTEs follow SQL scope rules.
 A case with no bindings runs once in the `plan` variant and does not execute SQL.
 
+`execute` is a boolean available at both manifest and case scope. It defaults
+to `true`; a case inherits the suite setting unless it supplies its own value.
+For example, a suite can set `"execute": false` and enable one case with
+`"cases": {"query.sql": {"execute": true}}`.
+
+With table bindings, `"execute": false` still prepares fixtures, builds a typed
+plan, runs the optimizer, and compares the optimized plan golden. It registers
+one `plan` variant, stopping before scheduler lowering and LLVM compilation.
+Result goldens are neither read nor written in this mode. An executing case
+uses the suite's declared `single`/`threaded` variants.
+
 The runner derives golden paths from SQL paths: `cases/<path>.sql` maps to
-`goldens/<path>.plan` and, for cases with tables, `goldens/<path>.result.json`.
+`goldens/<path>.plan` and, for executing cases, `goldens/<path>.result.json`.
 The manifest cannot override these paths. All execution variants share both
 files. SQL cases must be directly in the manifest directory and listed in
 `cases`. Missing files, unknown fields, invalid versions, unknown fixtures or
@@ -178,13 +186,13 @@ file within a suite. The writer uses uncompressed data, no dictionaries, and
 Each file has a shared `TParquetFile`, while every source occurrence gets a fresh
 `MakeSource()` cursor. Self joins and repeated variants therefore have independent
 scan state and projections. Generated files live in a suite-owned temporary
-directory and are cleaned up when its registry is destroyed. There is no cache
-across processes or Python generator.
+directory and are cleaned up when its registry is destroyed. Fixture files are
+prepared afresh for each process. Generation uses the C++ Parquet writer.
 
 For cases with tables, build a fresh plan, apply normal plan passes including
 CBO, and compare `PrintPlanTreeWithCtes` output to `.plan`. This is the optimized
 logical plan before scheduler lowering, with row/cost estimates and CTE trees.
-Then execute and compare typed output to `.result.json`. Cases without tables
+When execution is enabled, execute and compare typed output to `.result.json`. Cases without tables
 retain the existing raw s-expression plan format and schema-less mock sources.
 Parser errors remain valid expected text in plan-only cases.
 
@@ -192,7 +200,17 @@ The `single` preset uses one worker and one scan task. The `threaded` preset use
 four workers and up to four row-group scan tasks. An `ordered` result compares the
 row sequence; `unordered` compares a multiset, preserving duplicate counts.
 ORDER BY tests use explicit tie-breaking keys. All variants share plan and result
-goldens; a disagreement is a failure.
+goldens; a disagreement is a failure. A non-executing case compares only its plan.
+
+`test_reg` enables a persistent JIT dependency cache in `test_reg_jit_cache`
+beside the executable. A nonempty `QDB_JIT_CACHE_DIR` overrides that location.
+Executing cases use this cache; query-specific kernels are still compiled.
+
+`QDB_REGTEST_TRACE_FIXTURES=1` logs actual input reads, Parquet writes, and
+preparation time. `QDB_REGTEST_TIMING=1` reports parsing, planning, optimization,
+golden comparison, lowering, JIT, and execution separately. Combine it with
+`QDB_JIT_CACHE_STATS=1` for detailed compiler/cache timings. Disabled execution
+reports zero lowering, JIT, execution, and result-comparison times.
 
 ## Commands and canonization
 
@@ -208,6 +226,9 @@ checks agreement across selected variants. Both are written only after the
 selected run passes. Missing expectations can be created in this mode. AST and
 plan-only cases without manifests retain their existing immediate canonization.
 Review plan changes and expected rows independently of the engine output.
+
+For suite cases with `"execute": false`, canonization collects and commits only
+plan goldens after the selected run passes.
 
 The [Roadmap](https://github.com/resetius/qumirdb/wiki/Roadmap) describes the query
 execution goal, with fixture storage as a design choice. SQL input/result tests
