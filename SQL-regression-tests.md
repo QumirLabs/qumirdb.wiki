@@ -1,6 +1,6 @@
 # SQL query regression tests
 
-The suite runner was introduced in [PR #101](https://github.com/resetius/qumirdb/pull/101). [PR #105](https://github.com/resetius/qumirdb/pull/105) adds the TPC-H/TPC-DS suites, execution settings at suite/case scope, and duplicate output column support. [PR #107](https://github.com/resetius/qumirdb/pull/107) adds persistent JIT caching and diagnostics.
+The suite runner was introduced in [PR #101](https://github.com/resetius/qumirdb/pull/101). [PR #105](https://github.com/resetius/qumirdb/pull/105) adds the TPC-H/TPC-DS suites, execution settings at suite/case scope, and duplicate output column support. [PR #107](https://github.com/resetius/qumirdb/pull/107) adds persistent JIT caching and diagnostics. Floating-point tolerance support is in [PR #111](https://github.com/resetius/qumirdb/pull/111); the settings below require that change.
 
 `test_reg` uses one `TQueryCase` and one `RegQuery` check for SQL cases. A case
 without table bindings checks its raw logical plan. A case with table bindings
@@ -132,8 +132,24 @@ allow duplicate column names, as SQL projections do; comparison follows column
 position. Empty and all-NULL tables retain their schema.
 
 Floats use JSON numbers or tags such as `{"$float":"nan"}`, `{"$float":"+inf"}`,
-`{"$float":"-inf"}`, and `{"$float":"-0"}`. Results compare exactly, including
-the tags. Decimal/date JSON fixtures and float tolerances are future extensions.
+`{"$float":"-inf"}`, and `{"$float":"-0"}`. Finite `f64` result cells, including
+nullable floats, compare using:
+
+```text
+abs(actual - expected) <= abs_tol + rel_tol * max(abs(actual), abs(expected))
+```
+
+Both tolerances default to `1e-12`. Set `"tol": {"abs": 1e-12, "rel": 1e-12}`
+in the suite manifest or a case definition. Each case inherits the suite values;
+overriding only one component retains the other. Both values must be finite,
+nonnegative JSON numbers. Set both to zero for exact finite comparisons.
+
+Schema, nonfloating cells, NULL, and float tags compare exactly. For example,
+`nan` matches `nan`, infinities must have the same sign, and tagged negative zero
+remains distinct from positive zero. Stored goldens retain full precision; the
+tolerance applies during comparison, including agreement between canonized
+execution variants. Failure output includes the applied absolute and relative
+tolerances. Decimal/date JSON fixtures are future extensions.
 
 ## Cost metadata
 
@@ -199,6 +215,10 @@ Parser errors remain valid expected text in plan-only cases.
 The `single` preset uses one worker and one scan task. The `threaded` preset uses
 four workers and up to four row-group scan tasks. An `ordered` result compares the
 row sequence; `unordered` compares a multiset, preserving duplicate counts.
+For floating-point rows, unordered comparison finds a complete one-to-one
+matching within the tolerance. It can reassign ambiguous pairs, avoiding false
+differences from sorting or greedy pairing. Every column in a matched row must
+agree, and every row occurrence is consumed once.
 ORDER BY tests use explicit tie-breaking keys. All variants share plan and result
 goldens; a disagreement is a failure. A non-executing case compares only its plan.
 
