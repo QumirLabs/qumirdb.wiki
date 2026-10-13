@@ -4,7 +4,7 @@ Themes the project is going to work on. The numbers are not priorities. Details 
 
 ## 1. Testing
 
-- Add regression tests that execute queries. Today `test/regtest` only compares the AST and the plan of each SQL case with goldens. The new cases run SQL over small Parquet files and compare the results with goldens. The files may be kept in Git LFS.
+- Add regression tests that execute queries. Today `test/regtest` only compares the AST and the plan of each SQL case with goldens. The new cases run SQL over small Parquet files and compare the results with goldens. The files may be kept in Git LFS. [PR #101](https://github.com/resetius/qumirdb/pull/101)
 - Replace the hard-coded C++ tests that fit this form with such regression tests.
 
 ## 2. Distributed scheduler
