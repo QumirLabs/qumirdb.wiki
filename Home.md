@@ -3,3 +3,20 @@ Welcome to the qumirdb wiki!
 ## Development
 
 - [SQL query regression tests](SQL-regression-tests) — suite manifests, table fixtures, statistics, plans, results, and canonization.
+
+## Implementation and operations
+
+Fundamental architecture remains in [docs/arch](https://github.com/resetius/qumirdb/tree/master/docs/arch).
+Detailed formats, settings, source references, and operational recipes live here.
+
+- [Optimizer implementation and diagnostics](Optimizer-implementation)
+- [Aggregation implementation](Aggregation-implementation)
+- [Join implementation](Join-implementation)
+- [Kernel compilation details](Kernel-compilation-details)
+- [Scheduler implementation](Scheduler-implementation)
+- [Column value representation](Column-value-details)
+- [Scan parallelism settings and comparison](Scan-parallelism-details)
+- [Late materialization settings and lookup](Late-materialization-details)
+- [SQL expression pseudo-calls](SQL-expression-pseudo-calls)
+- [Rust toolchain and service setup](Rust-toolchain)
+- [Historical implementation sections](Architecture-implementation-archive)
