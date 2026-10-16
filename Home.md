@@ -14,6 +14,7 @@ Detailed formats, settings, source references, and operational recipes live here
 - [Join implementation](Join-implementation)
 - [Kernel compilation details](Kernel-compilation-details)
 - [Scheduler implementation](Scheduler-implementation)
+- [Operator instrumentation](Operator-instrumentation) — CLI components, counter semantics, task ownership and browser support.
 - [Column value representation](Column-value-details)
 - [Scan parallelism settings and comparison](Scan-parallelism-details)
 - [Late materialization settings and lookup](Late-materialization-details)
