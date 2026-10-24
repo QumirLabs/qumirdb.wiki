@@ -5,9 +5,10 @@ old join and the new one. Then it tells how we tested the change, found two
 slow queries and fixed them. At the end it lists what we learned about hash
 bits and about inlining in the JIT.
 
-The work is on branch
-[`local-join-pr1`](https://github.com/resetius/qumirdb/tree/local-join-pr1).
-It is not merged yet.
+The work was merged as
+[#296](https://github.com/QumirLabs/qumirdb/pull/296)
+([`53a6834`](https://github.com/resetius/qumirdb/commit/53a6834f)). The branch
+commits were:
 
 | Commit | Change |
 |---|---|

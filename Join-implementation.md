@@ -47,9 +47,8 @@ are retained only as historical notes in
 
 ## Row join table
 
-Not in master yet: the table lives on branch
-[`local-join-pr1`](https://github.com/resetius/qumirdb/tree/local-join-pr1); the references below
-are checked against [`779432a`](https://github.com/resetius/qumirdb/commit/779432a23f6d5ee2518c5f0ee85677851a628fb5).
+In master since [`53a6834`](https://github.com/resetius/qumirdb/commit/53a6834f) (#296); the references below
+are checked against [`779432a`](https://github.com/resetius/qumirdb/commit/779432a23f6d5ee2518c5f0ee85677851a628fb5), the merged head.
 It is the first step of the local join plan: a faster inner join table inside the
 current hash-shuffle graph, with no change to the task graph.
 
