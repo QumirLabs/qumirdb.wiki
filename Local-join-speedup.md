@@ -14,6 +14,8 @@ It is not merged yet.
 | [`70cd883`](https://github.com/resetius/qumirdb/commit/70cd883c) | new row join table |
 | [`15c7164`](https://github.com/resetius/qumirdb/commit/15c71648) | always inline the Swiss group helpers (fixes TPC-H Q18) |
 | [`64f726f`](https://github.com/resetius/qumirdb/commit/64f726ff) | mix the key hash before the row table uses it (fixes TPC-DS q74) |
+| [`7573d54`](https://github.com/resetius/qumirdb/commit/7573d542) | move the table build and the probe key pass into `join_rows.oz` |
+| [`64f6e82`](https://github.com/resetius/qumirdb/commit/64f6e823) | reformat `join_gen.cpp` and its test to the Qumir code style |
 
 The reference description of the new table is in
 [Join implementation](Join-implementation#row-join-table).
@@ -81,9 +83,9 @@ the old table back on for all joins.
 
 ### A/B results: TPC-H and TPC-DS against master
 
-We tested the branch with both fixes
-([`64f726f`](https://github.com/resetius/qumirdb/commit/64f726ff)) against
-master [`f9c6ee4`](https://github.com/resetius/qumirdb/commit/f9c6ee4cf13aa39f2c5043f561027adbadc8ce9a):
+We tested the final branch head
+([`64f6e82`](https://github.com/resetius/qumirdb/commit/64f6e8238286a7a8804b9357430d05d368c0a343))
+against master [`f9c6ee4`](https://github.com/resetius/qumirdb/commit/f9c6ee4cf13aa39f2c5043f561027adbadc8ce9a):
 
 - Apple M5, 18 workers, `--scheduler threaded --format null`;
 - one warm-up round, then five measured rounds; the two builds change order
@@ -93,13 +95,20 @@ master [`f9c6ee4`](https://github.com/resetius/qumirdb/commit/f9c6ee4cf13aa39f2c
 
 | Suite | Wall master, s | Wall PR1, s | Wall | CPU | Peak RSS, MiB |
 |---|---|---|---|---|---|
-| TPC-H SF10 | 4.25 (4.19–4.26) | 3.91 (3.86–3.98) | **−7.8%** | −5.9% | 2905 → 2906 |
-| TPC-H SF100 | 45.23 (44.72–45.71) | 40.65 (40.25–41.14) | **−10.1%** | −7.2% | 17215 → 17286 |
-| TPC-DS SF10 | | | | | |
+| TPC-H SF10 | 4.16 (4.15–4.20) | 3.88 (3.85–3.91) | **−6.7%** | −5.1% | 2904 → 2907 |
+| TPC-H SF100 | 45.65 (45.23–46.78) | 40.86 (40.79–42.44) | **−10.5%** | −7.0% | 17151 → 17281 |
+| TPC-DS SF10 | 30.84 (30.68–30.99) | 28.94 (28.82–28.97) | **−6.2%** | −6.6% | 11002 → 10816 |
 
-On TPC-H no query is clearly slower than on master. Q18 is now 1.3% faster
-on SF100 and 1.7% faster on SF10. The TPC-DS SF10 run is still in progress; its
-table will follow here.
+No query is clearly slower than on master in any of the three suites. On
+TPC-DS SF10, 54 queries are clearly faster, together by 1.86 s. Q18 and q74,
+the two regressions of the first test, are now 1% and 8% faster than master.
+
+The results are the same as on master:
+
+- TPC-H SF100: all 22 queries are equal.
+- TPC-DS SF10: q31, q65 and q71 return the same rows in a different order.
+- q49 differs between two runs of master too ([#163](https://github.com/QumirLabs/qumirdb/issues/163)).
+- q24 fails on both builds.
 
 #### TPC-H SF100, per query
 
@@ -107,29 +116,42 @@ table will follow here.
 
 | Query | Wall master, s | Wall PR1, s | Wall | CPU master, s | CPU PR1, s | Peak RSS master → PR1, GiB |
 |---|---|---|---|---|---|---|
-| Q1 | 1.90 (1.85–1.99) | 1.89 (1.85–1.90) | −0.6% | 33.0 | 33.1 | 1.9 → 1.9 |
-| Q2 | 0.54 (0.53–0.55) | 0.51 (0.51–0.53) | −5.3% | 6.1 | 5.6 | 2.3 → 2.3 |
-| Q3 | 2.22 (2.21–2.33) | 1.79 (1.78–1.79) | −19.6% ✱ | 34.7 | 30.8 | 5.8 → 4.9 |
-| Q4 | 2.27 (2.23–2.40) | 2.25 (2.24–2.26) | −0.9% | 30.9 | 30.9 | 16.8 → 16.9 |
-| Q5 | 3.84 (3.83–3.95) | 3.10 (3.03–3.13) | −19.2% ✱ | 58.6 | 49.9 | 6.6 → 4.9 |
-| Q6 | 0.96 (0.93–0.96) | 0.98 (0.95–1.00) | +2.4% | 12.1 | 12.4 | 4.7 → 4.7 |
-| Q7 | 2.41 (2.38–2.47) | 2.14 (2.12–2.18) | −11.3% ✱ | 36.1 | 32.6 | 7.7 → 6.7 |
-| Q8 | 1.67 (1.65–1.68) | 1.51 (1.51–1.55) | −9.3% ✱ | 26.4 | 25.3 | 3.3 → 2.9 |
-| Q9 | 5.29 (5.21–5.34) | 3.40 (3.33–3.43) | −35.7% ✱ | 80.0 | 56.8 | 10.3 → 8.5 |
-| Q10 | 2.78 (2.75–2.83) | 2.57 (2.52–2.59) | −7.5% ✱ | 45.0 | 43.0 | 7.7 → 7.5 |
-| Q11 | 0.29 (0.28–0.29) | 0.29 (0.29–0.30) | +1.3% | 4.7 | 4.7 | 2.8 → 2.8 |
-| Q12 | 1.67 (1.65–1.70) | 1.65 (1.59–1.66) | −1.3% | 27.7 | 27.6 | 2.1 → 2.0 |
-| Q13 | 3.41 (3.38–3.48) | 3.43 (3.42–3.51) | +0.6% | 47.6 | 47.4 | 6.5 → 6.6 |
-| Q14 | 1.06 (1.05–1.09) | 0.86 (0.85–0.87) | −19.1% ✱ | 16.4 | 14.6 | 2.6 → 2.2 |
-| Q15 | 1.02 (1.01–1.02) | 1.02 (1.01–1.03) | −0.0% | 13.6 | 13.6 | 1.5 → 1.5 |
-| Q16 | 0.63 (0.63–0.64) | 0.56 (0.54–0.56) | −11.6% ✱ | 7.9 | 7.0 | 3.8 → 3.8 |
-| Q17 | 1.17 (1.16–1.20) | 1.17 (1.16–1.21) | −0.6% | 19.6 | 19.6 | 3.7 → 3.7 |
-| Q18 | 3.35 (3.32–3.40) | 3.31 (3.29–3.38) | −1.3% | 52.8 | 52.5 | 12.9 → 12.9 |
-| Q19 | 2.49 (2.47–2.56) | 2.51 (2.47–2.54) | +0.9% | 41.9 | 41.9 | 4.4 → 4.4 |
-| Q20 | 0.88 (0.87–0.89) | 0.88 (0.87–0.90) | −0.2% | 13.6 | 13.6 | 3.4 → 3.5 |
-| Q21 | 4.55 (4.52–4.61) | 4.20 (4.14–4.27) | −7.8% ✱ | 72.4 | 69.4 | 7.9 → 8.0 |
-| Q22 | 0.65 (0.65–0.68) | 0.66 (0.66–0.68) | +0.5% | 8.5 | 8.5 | 3.2 → 3.2 |
-| **total** | 45.23 (44.72–45.71) | 40.65 (40.25–41.14) | −10.1% | 690.4 | 640.5 | |
+| Q1 | 1.95 (1.90–2.10) | 1.94 (1.91–2.02) | −0.3% | 34.0 | 33.9 | 1.9 → 1.9 |
+| Q2 | 0.54 (0.53–0.55) | 0.51 (0.50–0.52) | −6.2% ✱ | 6.1 | 5.6 | 2.3 → 2.2 |
+| Q3 | 2.24 (2.23–2.39) | 1.81 (1.80–1.85) | −19.4% ✱ | 34.9 | 31.1 | 5.9 → 4.7 |
+| Q4 | 2.30 (2.26–2.38) | 2.28 (2.28–2.36) | −0.7% | 31.2 | 31.1 | 16.7 → 16.9 |
+| Q5 | 3.91 (3.87–4.11) | 3.14 (3.11–3.25) | −19.6% ✱ | 59.2 | 50.3 | 6.6 → 5.0 |
+| Q6 | 0.97 (0.94–0.98) | 0.97 (0.93–1.01) | +0.8% | 12.1 | 12.5 | 4.8 → 4.7 |
+| Q7 | 2.44 (2.42–2.56) | 2.15 (2.14–2.22) | −11.9% ✱ | 36.5 | 32.9 | 7.5 → 6.5 |
+| Q8 | 1.69 (1.66–1.77) | 1.53 (1.51–1.56) | −9.4% ✱ | 26.6 | 25.5 | 3.3 → 2.9 |
+| Q9 | 5.38 (5.25–5.46) | 3.44 (3.43–3.54) | −36.1% ✱ | 80.9 | 57.5 | 10.3 → 8.6 |
+| Q10 | 2.80 (2.78–2.96) | 2.61 (2.56–2.66) | −6.9% ✱ | 45.2 | 43.7 | 7.6 → 7.5 |
+| Q11 | 0.29 (0.28–0.30) | 0.29 (0.29–0.29) | −0.0% | 4.7 | 4.7 | 2.8 → 2.8 |
+| Q12 | 1.69 (1.66–1.72) | 1.62 (1.61–1.71) | −4.1% | 28.0 | 27.8 | 2.1 → 2.0 |
+| Q13 | 3.49 (3.41–3.54) | 3.44 (3.41–3.46) | −1.4% | 47.9 | 47.7 | 6.6 → 6.6 |
+| Q14 | 1.07 (1.07–1.10) | 0.85 (0.83–0.86) | −20.7% ✱ | 16.5 | 14.5 | 2.6 → 2.2 |
+| Q15 | 1.03 (1.02–1.05) | 1.03 (1.02–1.05) | −0.5% | 13.6 | 13.7 | 1.5 → 1.6 |
+| Q16 | 0.63 (0.63–0.64) | 0.55 (0.55–0.56) | −12.3% ✱ | 7.9 | 6.9 | 3.8 → 3.8 |
+| Q17 | 1.19 (1.17–1.21) | 1.16 (1.16–1.21) | −2.4% | 19.7 | 19.7 | 3.6 → 3.7 |
+| Q18 | 3.41 (3.37–3.43) | 3.35 (3.33–3.47) | −1.8% | 53.1 | 52.8 | 12.9 → 12.9 |
+| Q19 | 2.52 (2.50–2.57) | 2.53 (2.46–2.66) | +0.6% | 42.6 | 42.5 | 4.4 → 4.4 |
+| Q20 | 0.88 (0.88–0.89) | 0.88 (0.88–0.92) | +0.0% | 13.7 | 13.6 | 3.5 → 3.5 |
+| Q21 | 4.58 (4.58–4.61) | 4.20 (4.19–4.59) | −8.4% | 73.2 | 69.9 | 7.9 → 8.0 |
+| Q22 | 0.65 (0.65–0.66) | 0.66 (0.65–0.72) | +0.6% | 8.5 | 8.5 | 3.2 → 3.2 |
+| **total** | 45.65 (45.23–46.78) | 40.86 (40.79–42.44) | −10.5% | 695.5 | 646.7 | |
+
+#### TPC-DS SF10, the largest gains
+
+| Query | Wall master, ms | Wall PR1, ms | Δ, ms | Δ |
+|---|---|---|---|---|
+| q95 | 2899 (2890–2914) | 2678 (2632–2690) | −221 | −8% |
+| q14_2 | 931 (925–960) | 749 (748–754) | −182 | −20% |
+| q04 | 905 (894–916) | 760 (757–769) | −145 | −16% |
+| q23_2 | 1211 (1197–1234) | 1107 (1094–1121) | −103 | −9% |
+| q14_1 | 536 (526–538) | 436 (432–445) | −100 | −19% |
+| q23_1 | 1186 (1162–1221) | 1094 (1069–1143) | −92 | −8% |
+| q11 | 569 (565–586) | 493 (492–502) | −76 | −13% |
+| q78 | 1656 (1649–1662) | 1588 (1582–1593) | −69 | −4% |
 
 ## How we found and fixed the problems
 
@@ -259,9 +281,16 @@ a build row and when it probes. q74 is now 6% faster than master instead of
 
 ### Step 5: the second A/B test
 
-We tested the branch with both fixes (`64f726f`) again, against the same
-master and with the same scripts. The results are in
-[A/B results](#ab-results-tpc-h-and-tpc-ds-against-master) above.
+After the two fixes, we also moved the table build and the key pass of the
+probe from C++ AST builders into generic oz functions (`jr_build_rows [Key]`,
+`jr_probe_candidates [Key]` in `join_rows.oz`). We then tested the final head
+(`64f6e82`) against the same master with the same scripts. The results are in
+[A/B results](#ab-results-tpc-h-and-tpc-ds-against-master) above. They match
+the run before the move within noise: TPC-H SF100 −10.5% against −10.1%.
+
+A note for future tests: a qdb binary reads its oz kernels from the source
+tree it was built in. Do not edit that tree while its binary is being
+measured. One of our runs broke this way and had to be repeated.
 
 ## Lessons
 
