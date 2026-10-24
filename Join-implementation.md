@@ -49,14 +49,14 @@ are retained only as historical notes in
 
 Not in master yet: the table lives on branch
 [`local-join-pr1`](https://github.com/resetius/qumirdb/tree/local-join-pr1); the references below
-are checked against [`64f6e82`](https://github.com/resetius/qumirdb/commit/64f6e8238286a7a8804b9357430d05d368c0a343).
+are checked against [`779432a`](https://github.com/resetius/qumirdb/commit/779432a23f6d5ee2518c5f0ee85677851a628fb5).
 It is the first step of the local join plan: a faster inner join table inside the
 current hash-shuffle graph, with no change to the task graph.
 
 ### When it is used
 
 `UsesRowJoinTable` in
-[plan_lowerer.cpp](https://github.com/resetius/qumirdb/blob/64f6e8238286a7a8804b9357430d05d368c0a343/qdb/scheduler/plan_lowerer.cpp)
+[plan_lowerer.cpp](https://github.com/resetius/qumirdb/blob/779432a23f6d5ee2518c5f0ee85677851a628fb5/qdb/scheduler/plan_lowerer.cpp)
 selects it for an inner equi-join with no residual whose build side lowering
 fixed (the 10:1 asymmetry rule or a runtime filter). Outer, semi, anti and mark
 joins, residual predicates and joins with an adaptive build side stay on the
@@ -68,9 +68,9 @@ protocol, so `plan_export` forces `Legacy`.
 
 The design follows DuckDB's `JoinHashTable` (`join_hashtable.cpp`, `ht_entry.hpp`).
 The table itself, its build and the key pass of the probe are oz code in
-[join_rows.oz](https://github.com/resetius/qumirdb/blob/64f6e8238286a7a8804b9357430d05d368c0a343/qdb/kernel/join/join_rows.oz),
+[join_rows.oz](https://github.com/resetius/qumirdb/blob/779432a23f6d5ee2518c5f0ee85677851a628fb5/qdb/kernel/join/join_rows.oz),
 generic over the join's key struct (`jr_build_rows [Key]`, `jr_probe_candidates [Key]`).
-[join_gen.cpp](https://github.com/resetius/qumirdb/blob/64f6e8238286a7a8804b9357430d05d368c0a343/qdb/kernel/join_gen.cpp)
+[join_gen.cpp](https://github.com/resetius/qumirdb/blob/779432a23f6d5ee2518c5f0ee85677851a628fb5/qdb/kernel/join_gen.cpp)
 generates only what depends on the schema: the row layout, reading and hashing
 the key from the batch columns, the payload stores, the output gathers and the
 dispatch.
@@ -87,8 +87,9 @@ dispatch.
   (one Fibonacci multiply), because the hash shuffle partitions a join by the
   low bits and a short-string hash is weak in its top bits; see
   [QumirDB hash join speedup](Local-join-speedup#fibonacci-hashing-what-the-mix-is-and-when-to-use-it).
-- **Duplicates**: rows with equal keys chain through their first word; the
-  entry points to the newest row of the chain.
+- **Duplicates**: rows with equal keys chain through their first word. The
+  build links the arena from its last row to its first, so a chain lists its
+  rows in build order, like the symmetric table's buckets.
 
 A probe touches one entry and, when the salt matches, one row: about two cache
 lines for a hit and one for a miss. The table costs 16–32 bytes per build row
@@ -97,7 +98,7 @@ plus the row itself.
 ### Build and probe
 
 `jr_dispatch` runs the operations of `ERowJoinKernelOp`
-([compiler.h](https://github.com/resetius/qumirdb/blob/64f6e8238286a7a8804b9357430d05d368c0a343/qdb/kernel/compiler.h)):
+([compiler.h](https://github.com/resetius/qumirdb/blob/779432a23f6d5ee2518c5f0ee85677851a628fb5/qdb/kernel/compiler.h)):
 `Init`, `Append` (`jr_append_batch`: copy the selected build rows into the
 arena), `Build` (`jr_build_rows`: size the table and link every row),
 `Probe` (`jr_probe_batch`) and `Destroy`.
@@ -119,12 +120,14 @@ workers as the symmetric join, and the build side's columns from the rows.
 ### Processor
 
 `TRowJoinProcessor`
-([row_join_exec.cpp](https://github.com/resetius/qumirdb/blob/64f6e8238286a7a8804b9357430d05d368c0a343/qdb/exec/row_join_exec.cpp))
+([row_join_exec.cpp](https://github.com/resetius/qumirdb/blob/779432a23f6d5ee2518c5f0ee85677851a628fb5/qdb/exec/row_join_exec.cpp))
 pulls the build side to EOF, builds the table, then streams the probe side;
 `RequiredInputSide` reports the build side until the table exists. Output
-batches hold up to 16384 rows. `ObserveBuildTable` reports rows, capacity and
-bytes of the table to [operator instrumentation](Operator-instrumentation);
-the table never grows, so rehash counters stay zero.
+batches hold up to 16384 rows. `ObserveBuildTable` reports the distinct build
+keys (as `groups`), the capacity and the bytes of the table to
+[operator instrumentation](Operator-instrumentation); the table never grows,
+so rehash counters stay zero. The browser export still uses the symmetric
+table ([#297](https://github.com/QumirLabs/qumirdb/issues/297)).
 
 ### Before and after
 
