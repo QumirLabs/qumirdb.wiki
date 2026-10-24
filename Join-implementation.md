@@ -80,8 +80,10 @@ the per-join row layout and the entrypoints are generated in
 - **Table** (`JoinTable`): one `u64` entry per slot, a 16-bit salt (hash bits
   16..31) above a 48-bit row pointer; 0 is empty. Capacity is the next power of
   two at least twice the row count, fixed after the build, so there is no
-  rehash. The index is `hash >> Shift` (the top bits), because the hash shuffle
-  partitions a join by the low bits.
+  rehash. Index and salt come from the top bits of the hash after `jrt_mix`
+  (one Fibonacci multiply), because the hash shuffle partitions a join by the
+  low bits and a short-string hash is weak in its top bits; see
+  [Speeding up the local hash join](Local-join-speedup#lessons).
 - **Duplicates**: rows with equal keys chain through their first word; the
   entry points to the newest row of the chain.
 
@@ -141,16 +143,6 @@ DuckDB.
 
 ### Measured effect
 
-A/B against master `f9c6ee4` on an M5, 18 workers, 5 rounds:
-
-| Suite | Wall | CPU |
-|---|---|---|
-| TPC-H SF10 | −5.9% | −4.4% |
-| TPC-H SF100 | −9.5% | −7.1% |
-| TPC-DS SF10 | −5.9% | −7.2% |
-
-Join-heavy queries gain the most (SF100: Q9 −36%, Q5 −21%, Q14 −21%, Q3 −19%)
-and use less memory (Q9 10.4 → 8.6 GiB). TPC-H Q18 is 8% slower: the
-`GROUP BY l_orderkey` subquery aggregate, not the join, takes 35% more CPU when
-the final join uses the row table; the cause is under investigation, as is
-TPC-DS q74 (+12%).
+See [Speeding up the local hash join](Local-join-speedup#results) for the A/B
+against master and for the two regressions (TPC-H Q18, TPC-DS q74) found and
+fixed on the way.
