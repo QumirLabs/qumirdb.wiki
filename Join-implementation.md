@@ -49,14 +49,14 @@ are retained only as historical notes in
 
 Not in master yet: the table lives on branch
 [`local-join-pr1`](https://github.com/resetius/qumirdb/tree/local-join-pr1); the references below
-are checked against [`70cd883`](https://github.com/resetius/qumirdb/commit/70cd883c1f6348699b2b2c81575b75ef4226eb2a).
+are checked against [`64f6e82`](https://github.com/resetius/qumirdb/commit/64f6e8238286a7a8804b9357430d05d368c0a343).
 It is the first step of the local join plan: a faster inner join table inside the
 current hash-shuffle graph, with no change to the task graph.
 
 ### When it is used
 
 `UsesRowJoinTable` in
-[plan_lowerer.cpp](https://github.com/resetius/qumirdb/blob/70cd883c1f6348699b2b2c81575b75ef4226eb2a/qdb/scheduler/plan_lowerer.cpp)
+[plan_lowerer.cpp](https://github.com/resetius/qumirdb/blob/64f6e8238286a7a8804b9357430d05d368c0a343/qdb/scheduler/plan_lowerer.cpp)
 selects it for an inner equi-join with no residual whose build side lowering
 fixed (the 10:1 asymmetry rule or a runtime filter). Outer, semi, anti and mark
 joins, residual predicates and joins with an adaptive build side stay on the
@@ -67,10 +67,13 @@ protocol, so `plan_export` forces `Legacy`.
 ### Layout
 
 The design follows DuckDB's `JoinHashTable` (`join_hashtable.cpp`, `ht_entry.hpp`).
-Generic code is in
-[join_rows.oz](https://github.com/resetius/qumirdb/blob/70cd883c1f6348699b2b2c81575b75ef4226eb2a/qdb/kernel/join/join_rows.oz);
-the per-join row layout and the entrypoints are generated in
-[join_gen.cpp](https://github.com/resetius/qumirdb/blob/70cd883c1f6348699b2b2c81575b75ef4226eb2a/qdb/kernel/join_gen.cpp).
+The table itself, its build and the key pass of the probe are oz code in
+[join_rows.oz](https://github.com/resetius/qumirdb/blob/64f6e8238286a7a8804b9357430d05d368c0a343/qdb/kernel/join/join_rows.oz),
+generic over the join's key struct (`jr_build_rows [Key]`, `jr_probe_candidates [Key]`).
+[join_gen.cpp](https://github.com/resetius/qumirdb/blob/64f6e8238286a7a8804b9357430d05d368c0a343/qdb/kernel/join_gen.cpp)
+generates only what depends on the schema: the row layout, reading and hashing
+the key from the batch columns, the payload stores, the output gathers and the
+dispatch.
 
 - **Arena** (`JoinArena`): build rows in fixed-size blocks; a row is
   `[hash, later next pointer][LookupKey struct][one validity byte per nullable payload column][payload values]`.
@@ -94,19 +97,20 @@ plus the row itself.
 ### Build and probe
 
 `jr_dispatch` runs the operations of `ERowJoinKernelOp`
-([compiler.h](https://github.com/resetius/qumirdb/blob/70cd883c1f6348699b2b2c81575b75ef4226eb2a/qdb/kernel/compiler.h)):
+([compiler.h](https://github.com/resetius/qumirdb/blob/64f6e8238286a7a8804b9357430d05d368c0a343/qdb/kernel/compiler.h)):
 `Init`, `Append` (`jr_append_batch`: copy the selected build rows into the
-arena), `Build` (`jr_build_table`: size the table and link every row),
+arena), `Build` (`jr_build_rows`: size the table and link every row),
 `Probe` (`jr_probe_batch`) and `Destroy`.
 
 `jr_probe_batch` runs three passes over a probe batch:
 
-1. the hashes of the selected rows with valid keys, taken from `TRowSet::Hash`
-   when the shuffle computed them;
-2. the salted entry of every row: linear probing until an empty entry or a
-   salt match;
-3. the key comparison of the candidates; a match emits the whole chain, a salt
-   collision probes on.
+1. generated: the key and hash of every selected row with a valid key. The hash
+   comes from `TRowSet::Hash` when the shuffle computed it. The key is saved in
+   `JoinScratch.Keys`, so this is the only pass that reads the batch.
+2. `jr_seek_all`: the salted entry of every row, by linear probing until an
+   empty entry or a salt match.
+3. `jr_probe_candidates`: the key comparison of the candidates. A match emits
+   the whole chain; a salt collision probes on.
 
 Pairs are `(probe row id, build row pointer)`. `jr_materialize` gathers the
 probe side's columns from the live probe batch with the same `jt_materialize_*`
@@ -115,7 +119,7 @@ workers as the symmetric join, and the build side's columns from the rows.
 ### Processor
 
 `TRowJoinProcessor`
-([row_join_exec.cpp](https://github.com/resetius/qumirdb/blob/70cd883c1f6348699b2b2c81575b75ef4226eb2a/qdb/exec/row_join_exec.cpp))
+([row_join_exec.cpp](https://github.com/resetius/qumirdb/blob/64f6e8238286a7a8804b9357430d05d368c0a343/qdb/exec/row_join_exec.cpp))
 pulls the build side to EOF, builds the table, then streams the probe side;
 `RequiredInputSide` reports the build side until the table exists. Output
 batches hold up to 16384 rows. `ObserveBuildTable` reports rows, capacity and
