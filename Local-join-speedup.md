@@ -17,6 +17,8 @@ commits were:
 | [`64f726f`](https://github.com/resetius/qumirdb/commit/64f726ff) | mix the key hash before the row table uses it (fixes TPC-DS q74) |
 | [`7573d54`](https://github.com/resetius/qumirdb/commit/7573d542) | move the table build and the probe key pass into `join_rows.oz` |
 | [`64f6e82`](https://github.com/resetius/qumirdb/commit/64f6e823) | reformat `join_gen.cpp` and its test to the Qumir code style |
+| [`380fef9`](https://github.com/resetius/qumirdb/commit/380fef9b) | review: distinct keys as `groups`, chains in build order, more tests |
+| [`779432a`](https://github.com/resetius/qumirdb/commit/779432a2) | review: one shared key reader and join program head |
 
 The reference description of the new table is in
 [Join implementation](Join-implementation#row-join-table).
