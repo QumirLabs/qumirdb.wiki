@@ -44,3 +44,113 @@ String and nullable keys and outer residuals are supported; the old exclusions
 are obsolete. Join lifecycle and dispatch signatures from earlier revisions
 are retained only as historical notes in
 [the migration archive](Architecture-implementation-archive).
+
+## Row join table
+
+Not in master yet: the table lives on branch
+[`local-join-pr1`](https://github.com/resetius/qumirdb/tree/local-join-pr1); the references below
+are checked against [`70cd883`](https://github.com/resetius/qumirdb/commit/70cd883c1f6348699b2b2c81575b75ef4226eb2a).
+It is the first step of the local join plan: a faster inner join table inside the
+current hash-shuffle graph, with no change to the task graph.
+
+### When it is used
+
+`UsesRowJoinTable` in
+[plan_lowerer.cpp](https://github.com/resetius/qumirdb/blob/70cd883c1f6348699b2b2c81575b75ef4226eb2a/qdb/scheduler/plan_lowerer.cpp)
+selects it for an inner equi-join with no residual whose build side lowering
+fixed (the 10:1 asymmetry rule or a runtime filter). Outer, semi, anti and mark
+joins, residual predicates and joins with an adaptive build side stay on the
+symmetric table. `--join-table legacy` (`TJoinSettings::Table`) selects the
+symmetric table for every join. The browser runtime drives only the symmetric
+protocol, so `plan_export` forces `Legacy`.
+
+### Layout
+
+The design follows DuckDB's `JoinHashTable` (`join_hashtable.cpp`, `ht_entry.hpp`).
+Generic code is in
+[join_rows.oz](https://github.com/resetius/qumirdb/blob/70cd883c1f6348699b2b2c81575b75ef4226eb2a/qdb/kernel/join/join_rows.oz);
+the per-join row layout and the entrypoints are generated in
+[join_gen.cpp](https://github.com/resetius/qumirdb/blob/70cd883c1f6348699b2b2c81575b75ef4226eb2a/qdb/kernel/join_gen.cpp).
+
+- **Arena** (`JoinArena`): build rows in fixed-size blocks; a row is
+  `[hash, later next pointer][LookupKey struct][one validity byte per nullable payload column][payload values]`.
+  Fixed-width values are copied. A string payload is a `StringView` into the
+  input batch, which the processor retains for that reason, so string bytes are
+  copied once, into the output.
+- **Table** (`JoinTable`): one `u64` entry per slot, a 16-bit salt (hash bits
+  16..31) above a 48-bit row pointer; 0 is empty. Capacity is the next power of
+  two at least twice the row count, fixed after the build, so there is no
+  rehash. The index is `hash >> Shift` (the top bits), because the hash shuffle
+  partitions a join by the low bits.
+- **Duplicates**: rows with equal keys chain through their first word; the
+  entry points to the newest row of the chain.
+
+A probe touches one entry and, when the salt matches, one row: about two cache
+lines for a hit and one for a miss. The table costs 16–32 bytes per build row
+plus the row itself.
+
+### Build and probe
+
+`jr_dispatch` runs the operations of `ERowJoinKernelOp`
+([compiler.h](https://github.com/resetius/qumirdb/blob/70cd883c1f6348699b2b2c81575b75ef4226eb2a/qdb/kernel/compiler.h)):
+`Init`, `Append` (`jr_append_batch`: copy the selected build rows into the
+arena), `Build` (`jr_build_table`: size the table and link every row),
+`Probe` (`jr_probe_batch`) and `Destroy`.
+
+`jr_probe_batch` runs three passes over a probe batch:
+
+1. the hashes of the selected rows with valid keys, taken from `TRowSet::Hash`
+   when the shuffle computed them;
+2. the salted entry of every row: linear probing until an empty entry or a
+   salt match;
+3. the key comparison of the candidates; a match emits the whole chain, a salt
+   collision probes on.
+
+Pairs are `(probe row id, build row pointer)`. `jr_materialize` gathers the
+probe side's columns from the live probe batch with the same `jt_materialize_*`
+workers as the symmetric join, and the build side's columns from the rows.
+
+### Processor
+
+`TRowJoinProcessor`
+([row_join_exec.cpp](https://github.com/resetius/qumirdb/blob/70cd883c1f6348699b2b2c81575b75ef4226eb2a/qdb/exec/row_join_exec.cpp))
+pulls the build side to EOF, builds the table, then streams the probe side;
+`RequiredInputSide` reports the build side until the table exists. Output
+batches hold up to 16384 rows. `ObserveBuildTable` reports rows, capacity and
+bytes of the table to [operator instrumentation](Operator-instrumentation);
+the table never grows, so rehash counters stay zero.
+
+### Before and after
+
+```mermaid
+flowchart LR
+  subgraph OLD["symmetric table: 6–7 dependent reads per probe row"]
+    direction LR
+    o1["Ctrl[group]"] --> o2["Keys[slot]"] --> o3["SlotId[slot]"] --> o4["bucket length"] --> o5["bucket pointer"] --> o6["heap bucket: (batch, row)"] --> o7["retained batch → column → value"]
+  end
+  subgraph NEW["row table: 1–2 reads per probe row"]
+    direction LR
+    n1["entry: salt | pointer"] --> n2["row: key and payload"]
+  end
+```
+
+The symmetric table needs about 107 bytes per build row (TPC-H Q5: 4.2M
+slots for 2.28M keys, 245 MB) before the retained batches. In a probe
+microbenchmark on an M5 it costs 62–73 ns per probe against 18–20 ns for
+DuckDB.
+
+### Measured effect
+
+A/B against master `f9c6ee4` on an M5, 18 workers, 5 rounds:
+
+| Suite | Wall | CPU |
+|---|---|---|
+| TPC-H SF10 | −5.9% | −4.4% |
+| TPC-H SF100 | −9.5% | −7.1% |
+| TPC-DS SF10 | −5.9% | −7.2% |
+
+Join-heavy queries gain the most (SF100: Q9 −36%, Q5 −21%, Q14 −21%, Q3 −19%)
+and use less memory (Q9 10.4 → 8.6 GiB). TPC-H Q18 is 8% slower: the
+`GROUP BY l_orderkey` subquery aggregate, not the join, takes 35% more CPU when
+the final join uses the row table; the cause is under investigation, as is
+TPC-DS q74 (+12%).
