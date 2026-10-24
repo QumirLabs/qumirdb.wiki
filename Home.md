@@ -12,7 +12,7 @@ Detailed formats, settings, source references, and operational recipes live here
 - [Optimizer implementation and diagnostics](Optimizer-implementation)
 - [Aggregation implementation](Aggregation-implementation)
 - [Join implementation](Join-implementation)
-- [Speeding up the local hash join](Local-join-speedup) — the row join table: before and after, the investigations, hash bits and JIT inlining.
+- [QumirDB hash join speedup](Local-join-speedup) — the salted pointer join table: before and after, the Q18 and q74 investigations, hash bits and JIT inlining.
 - [Kernel compilation details](Kernel-compilation-details)
 - [Scheduler implementation](Scheduler-implementation)
 - [Operator instrumentation](Operator-instrumentation) — CLI components, counter semantics, task ownership and browser support.

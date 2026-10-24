@@ -83,7 +83,7 @@ the per-join row layout and the entrypoints are generated in
   rehash. Index and salt come from the top bits of the hash after `jrt_mix`
   (one Fibonacci multiply), because the hash shuffle partitions a join by the
   low bits and a short-string hash is weak in its top bits; see
-  [Speeding up the local hash join](Local-join-speedup#lessons).
+  [QumirDB hash join speedup](Local-join-speedup#fibonacci-hashing-what-the-mix-is-and-when-to-use-it).
 - **Duplicates**: rows with equal keys chain through their first word; the
   entry points to the newest row of the chain.
 
@@ -143,6 +143,6 @@ DuckDB.
 
 ### Measured effect
 
-See [Speeding up the local hash join](Local-join-speedup#results) for the A/B
+See [QumirDB hash join speedup](Local-join-speedup#ab-results-tpc-h-and-tpc-ds-against-master) for the A/B
 against master and for the two regressions (TPC-H Q18, TPC-DS q74) found and
 fixed on the way.
