@@ -3,6 +3,7 @@ Welcome to the qumirdb wiki!
 ## Development
 
 - [SQL query regression tests](SQL-regression-tests) — suite manifests, table fixtures, statistics, plans, results, and canonization.
+- [New decorrelation pipeline (in development)](Decorrelation-pipeline) — `build2.cpp`, dependent joins and outer references, `qdb --decorrelation`, status and next steps.
 
 ## Implementation and operations
 

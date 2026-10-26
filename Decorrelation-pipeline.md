@@ -1,0 +1,172 @@
+# New decorrelation pipeline (in development)
+
+This page describes the decorrelation pipeline that is being built next to the
+current one. It covers what exists now, how to look at its plans, and what comes
+next. The pipeline is not finished, so `docs/arch` still describes only the
+current, build-time rewrites ([decorrelation.md](https://github.com/QumirLabs/qumirdb/blob/master/docs/arch/decorrelation.md)).
+
+Stage 1 is [#350](https://github.com/QumirLabs/qumirdb/pull/350).
+
+## Why a new pipeline
+
+Today `qdb/plan/build.cpp` removes subqueries while it builds the plan. It
+recognizes a few SQL shapes (`EXISTS` and `IN` conjuncts, scalar subqueries
+correlated by equalities) and rewrites each into a join. Every new shape needs
+a new template, and the templates have given wrong results on shapes they did
+not foresee ([#150](https://github.com/QumirLabs/qumirdb/issues/150),
+[#158](https://github.com/QumirLabs/qumirdb/issues/158),
+[#161](https://github.com/QumirLabs/qumirdb/issues/161)).
+
+The new pipeline splits this into two steps:
+
+1. A new builder, `qdb/plan/build2.cpp`, only removes SQL semantics. It binds
+   names and translates SQL into algebra, and it rewrites nothing.
+2. An explicit unnesting pass removes the dependent joins, and after it come
+   the usual optimizer passes. The pass is planned on the algorithm of Neumann
+   and Kemper; it does not exist yet.
+
+`build.cpp` is frozen except for bug fixes. The two pipelines live side by side
+until the new one replaces it.
+
+## Looking at plans
+
+```sh
+# current pipeline (the default; the same as without the option)
+qdb --sql --data <dir> --decorrelation legacy -i q.sql
+# new builder; --explain-mode text|sexpr|both works as usual
+qdb --sql --data <dir> --decorrelation new --explain-mode text -i q.sql
+```
+
+- **A plan with a dependent join** stops before the optimizer passes. `EXPLAIN`
+  prints it as built.
+- **Executing such a plan** fails with
+  `dependent join is not supported before unnesting`, and the error points at
+  the subquery.
+- **A plan without subqueries** goes through the usual passes and executes.
+  `plan_export` and the web UI stay on the legacy pipeline.
+
+## The builder
+
+The builder follows the canonical translation of Neumann, Leis and Kemper
+(BTW 2017, section 3.4). Each query block is translated clause by clause onto
+one tree.
+
+- **FROM items** are combined left to right. An item that reads the items
+  before it (an implicit LATERAL) is attached by a *dependent join*.
+- **An `EXISTS` or `IN` subquery** in WHERE, HAVING or SELECT becomes a
+  dependent *mark join* over the current tree. The expression reads its marker
+  column.
+- **A scalar subquery** becomes a dependent *single join*. The expression reads
+  its value.
+- **A subquery inside an aggregate argument** attaches below the aggregate,
+  others above it.
+- **Nothing is decorrelated.** A subquery keeps its aggregates, `ORDER BY` and
+  `LIMIT`, and a disjunction or negation over it stays an ordinary expression.
+- **Every subquery becomes a dependent join, correlated or not.** One whose
+  right side has no outer reference is an ordinary join; turning it into one is
+  the first rule of unnesting.
+
+Example:
+
+```
+SELECT count(*) FROM nation
+WHERE NOT EXISTS (SELECT * FROM supplier WHERE s_nationkey = n_nationkey)
+   OR n_regionkey = 0
+=>
+filter (|| (! __mark_0) (== n_regionkey 0))
+└─ dependent-join mark scope=1 marker=__mark_0
+   ├─ source nation
+   └─ project (s_suppkey, ...)
+      └─ filter (== s_nationkey (outer 1 n_nationkey))
+         └─ source supplier
+```
+
+## Dependent joins and outer references
+
+A dependent join evaluates its right side once for every left row (Neumann and
+Kemper, BTW 2015).
+
+- **Outer references.** The right side reads the current left row through
+  outer references: `(outer <scope> <column>)` names a column of the tree of
+  query block `scope` and carries its type.
+- **Scope.** The join records which block's tree is its left input, so it is
+  clear which join binds which reference.
+- **Kinds:** inner, left, semi, anti, mark and single.
+- **The marker of a mark join is three-valued:**
+  - TRUE when the predicate holds for some right row;
+  - otherwise NULL when it is NULL for some row;
+  - otherwise FALSE.
+
+  `NOT IN` is the negated marker, so it keeps its NULL semantics. It is never
+  lowered to an anti join here.
+- **A single join** is a left join that fails when a left row has more than one
+  right row.
+
+The operator is `TDependentJoinOperator` (`qdb/plan/ops/dependent_join.h`). It
+is never executed.
+
+## Name binding
+
+The builder binds names by scope. It does not depend on the SQL-binding stack
+of [#131](https://github.com/QumirLabs/qumirdb/pull/131).
+
+- A name resolves against its own block first, then against the enclosing
+  blocks, so an inner column shadows an outer one.
+- A qualified name whose qualifier is a FROM item of a block must be found in
+  that item.
+- Derived tables and CTEs expose the columns of their select lists.
+
+## What the builder covers
+
+- **Built:**
+  - SELECT, FROM, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT, DISTINCT;
+  - tables, inner and outer joins with ON, USING and NATURAL;
+  - derived tables, CTEs, implicit LATERAL;
+  - `EXISTS`, `IN`, `NOT IN` and scalar subqueries, nested ones too, including
+    those in aggregate arguments.
+- **Rejected with a clear error:**
+  - UNION, INTERSECT and EXCEPT;
+  - window functions, ROLLUP and grouping sets;
+  - subqueries in JOIN conditions, GROUP BY and ORDER BY;
+  - CTEs that read an enclosing query, and `WITH RECURSIVE`;
+  - aggregates over outer columns.
+
+## Stage 1 comparison with the legacy pipeline
+
+| set | legacy | new |
+|---|---|---|
+| 6 probe queries over TPC-H (correlated IN with `<>`, `OR` over `NOT EXISTS`, nested `EXISTS`, …) | 0 built: 5 refusals and 1 wrong binding error ([#351](https://github.com/QumirLabs/qumirdb/issues/351)) | 6 built |
+| TPC-H, the 10 queries with subqueries | 10 | 10 |
+| TPC-DS, the 12 queries with correlated subqueries | 12 | 12 |
+| decorrelation regression cases (92) | 74 | 75 |
+
+- **Queries without subqueries.** The new pipeline yields the same optimized
+  plans as legacy: all 12 in TPC-H; in TPC-DS 41 of 44, the other 3 differ
+  only in physical names. The results match.
+- **Where new refuses.** It rejects the TPC-DS queries that use UNION, window
+  functions or ROLLUP; these are expected refusals.
+- **No crashes** in either mode.
+
+## Next steps
+
+1. **The plan contract.** Make the free variables F(T) and produced columns
+   A(T) of a plan explicit, and check before lowering that no dependent join or
+   free variable is left.
+2. **The trivial rule.** A dependent join whose right side has no outer
+   reference becomes an ordinary join. This needs mark and single joins that
+   can execute.
+3. **General unnesting** by Neumann and Kemper, with the domain D of outer
+   values, in the top-down form of Neumann (BTW 2025).
+4. **Simplifying mark joins.** A mark join whose marker is only used as a
+   filter becomes a semi join. Its negation becomes an anti join only when the
+   marker cannot be NULL, as for `EXISTS`; `NOT IN` keeps its NULL semantics.
+5. **Wider builder coverage:** set operations and window functions in the
+   builder.
+6. **Regression cases, then the switch.** Add regression cases, make `new` the
+   default, and delete `build.cpp`.
+
+## References
+
+- T. Neumann, A. Kemper. [Unnesting Arbitrary Queries](https://dl.gi.de/handle/20.500.12116/2418). BTW 2015.
+- T. Neumann, V. Leis, A. Kemper. [The Complete Story of Joins (in HyPer)](https://dl.gi.de/handle/20.500.12116/657). BTW 2017.
+- T. Neumann. Improving Unnesting of Complex Queries. BTW 2025.
