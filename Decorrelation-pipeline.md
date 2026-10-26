@@ -19,7 +19,7 @@ not foresee ([#150](https://github.com/QumirLabs/qumirdb/issues/150),
 
 The new pipeline splits this into two steps:
 
-1. A new builder, `qdb/plan/build2.cpp`, only removes SQL semantics. It binds
+1. A new builder in `qdb/plan/build/` only removes SQL semantics. It binds
    names and translates SQL into algebra, and it rewrites nothing.
 2. An explicit unnesting pass removes the dependent joins, and after it come
    the usual optimizer passes. The pass is planned on the algorithm of Neumann
@@ -80,6 +80,28 @@ filter (|| (! __mark_0) (== n_regionkey 0))
       └─ filter (== s_nationkey (outer 1 n_nationkey))
          └─ source supplier
 ```
+
+### Components
+
+The builder lives in `qdb/plan/build/`, namespace `NQdb::NBuild`. Each file
+has one job:
+
+| File | Job |
+|---|---|
+| `build.h` | The entry point, `BuildCanonicalPlan`. |
+| `build.cpp` | The translator: a query block clause by clause (FROM, WHERE, GROUP BY, HAVING, SELECT, ORDER BY, LIMIT), FROM items, JOIN / USING / NATURAL, CTEs built at their first use, the final projection. |
+| `binder.h/.cpp` | Query blocks and name lookup: own block first, then the enclosing ones, qualified names, outer references with their scope, the columns of tables, derived tables and CTEs, WITH scopes. |
+| `relation.h/.cpp` | `TRelation`, a plan with the SQL labels of its columns, and the operations that keep labels and physical columns in step (rename, join, attach a dependent join). |
+| `expr.h/.cpp` | `TExprTranslator`: binds names in clause expressions and turns `EXISTS` / `IN` / `NOT IN` / scalar subqueries into dependent mark and single joins, including the placement of subqueries from aggregate arguments below the aggregate. |
+| `aggregate.h/.cpp` | The aggregate of a block: aggregate calls become columns, and above it only grouped columns may be read. |
+| `context.h` | `TContext`, the state of one translation. |
+
+The translator calls the binder through a small interface:
+
+- `Resolve(block, identifier, inAggregate)` returns a physical column of the
+  block, or an outer reference. It records the scope in every block in between.
+- From the recorded outer scopes the translator sees which FROM item is
+  correlated, and which CTE reads an enclosing query.
 
 ## Dependent joins and outer references
 
