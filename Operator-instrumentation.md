@@ -7,12 +7,12 @@ Instrumentation is opt-in. Ordinary execution emits no measurement program and d
 ## Native CLI
 
 ```
-qdb --sql --data /path/to/parquet -i query.sql --instrumentation
-qdb --sql --data /path/to/parquet -i query.sql --instrumentation group_predicate
-qdb --sql --data /path/to/parquet -i query.sql --instrumentation operators,group_predicate
+qdb --sql --data /path/to/parquet -i query.sql --instrumentation:operators=true
+qdb --sql --data /path/to/parquet -i query.sql --instrumentation:row_group_predicate=true
+qdb --sql --data /path/to/parquet -i query.sql --instrumentation:operators=true --instrumentation:row_group_predicate=true
 ```
 
-The flag without a list selects `operators`. The comma-separated list also accepts the `--instrumentation=operators,group_predicate` spelling. `operators` prints per-task and per-stage counters after execution; `group_predicate` prints row-group predicate decisions. Unknown or empty components are rejected. Repeating the option replaces the preceding selection. Output goes to stderr; query results retain their selected format on stdout. The old `QDB_DEBUG_ROW_GROUP_PREDICATE` environment variable has no effect.
+Each component is a boolean key of the `[instrumentation]` section ([Settings reference](Settings-reference)), set in an ini file or with `--instrumentation:key=value`; both are off by default. `operators` prints per-task and per-stage counters after execution; `row_group_predicate` prints row-group predicate decisions. An unknown key or a bad value is rejected. Output goes to stderr; query results retain their selected format on stdout. The old `QDB_DEBUG_ROW_GROUP_PREDICATE` environment variable has no effect.
 
 Applications select `TSettings::Instrumentation` explicitly and provide its output stream. No execution-library code reads the CLI environment.
 

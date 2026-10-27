@@ -63,5 +63,5 @@ field-by-field notes are preserved as historical material in
 Defaults are in [settings.h](https://github.com/resetius/qumirdb/blob/f5e786f35ed95cdaa452eeaf31da5bca18071771/qdb/scheduler/settings.h).
 `ShouldUsePartialAggregate` requires ordinary grouping, usable input/group
 statistics, at least 1,048,576 input rows, and at least an 8x predicted reduction.
-`--no-partial-aggregates` disables that selection. `--cascade-aggregates` enables
+`[aggregate] partial = false` disables that selection. `cascade_global = true` enables
 the separate global partial/gather/combine path; it is off by default.

@@ -1,0 +1,122 @@
+# Settings reference
+
+Engine settings are not command-line flags of their own. `qdb` and `test_reg` read them from one ini config and check every value against a single table of known sections and keys (`qdb/scheduler/engine_settings.cpp`). An unknown section or key, a malformed line, a duplicate key, a value of the wrong type or outside its range is an error that names the line or the key and lists what is accepted.
+
+## Sources
+
+Later sources override earlier ones:
+
+1. the built-in defaults;
+2. `$XDG_CONFIG_HOME/qdb/qdb.ini`, else `~/.config/qdb/qdb.ini`, if the file exists (`qdb` only);
+3. `--config <path>`;
+4. `--section:key=value` arguments, in the order given.
+
+```ini
+# comment ; also a comment
+[scheduler]
+mode = threaded
+workers = 8
+
+[join]
+table = row
+```
+
+A comment is a line starting with `#` or `;`, or text after a blank and `#`/`;` at the end of a value. A key may appear once per source. `qdb --verbose` prints the effective settings as ini text, so a log records what ran. `qdb --help` prints the same table.
+
+`test_reg` takes `--config` and `--section:key=value` too, applied on top of what each case variant sets and only for the keys given. It does not read the default file. Its own options are `--canonize`, `--print`, `--timing` and `--trace-fixtures`.
+
+Command-line flags that were engine settings before are gone: `--scheduler` is `--scheduler:mode`, `--scheduler-workers` is `--scheduler:workers`, `--queue-depth` is `--queue:depth`, `--scheduler-counters` is `--queue:debug_counters=true`, `--scan-tasks` is `--scan:max_tasks`, `--shuffle-partitions` is `--shuffle:partitions` (and `max_partitions`), `--shuffle-queue`, `--shuffle-target-rows`, `--shuffle-max-rows` and `--shuffle-target-bytes` are `--shuffle:queue`, `target_rows`, `max_rows` and `target_bytes`, `--join-table` is `--join:table`, `--row-join-probe-hold-bytes` is `--join:row_probe_hold_bytes`, `--no-runtime-filters` is `--join:runtime_filters=false`, `--force-runtime-filters` is `--join:force_runtime_filters=true`, `--cascade-aggregates` is `--aggregate:cascade_global=true`, `--no-partial-aggregates` is `--aggregate:partial=false`, `--late-materialization=off` is `--late_materialization:enabled=false`, `--late-materialization-max-rows` and `--late-materialization-min-savings` are `--late_materialization:max_rows` and `min_savings`, `--nocbo` is `--optimizer:cbo=false`, `--dump-passes` is `--optimizer:dump_passes=true`, `--instrumentation operators,group_predicate` is `--instrumentation:operators=true` and `--instrumentation:row_group_predicate=true`, `--jit-cache-dir` is `--jit:cache_dir`, `--arrow-memory-pool` is `--io:arrow_memory_pool`.
+
+Values are plain: `true` or `false` for booleans, decimal integers (no suffixes), plain numbers, and the listed names for enums. Sizes are in rows or bytes as the description says.
+
+## Keys
+
+The tables are generated from the schema (`qdb --help`); `scheduler:workers` defaults to the logical CPU count of the machine.
+
+### [scheduler]
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `mode` | `single\|threaded` | `threaded` | Execution mode. |
+| `workers` | `int, min 1` | logical CPU count | Worker threads. |
+| `ready_queue_capacity` | `int, min 1` | `1024` | Capacity of the queue of ready tasks. |
+
+### [queue]
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `depth` | `int, min 1` | `4` | Rowset slots per connection lane. |
+| `debug_counters` | `true\|false` | `false` | Collect scheduler and connection counters; --verbose prints them. |
+
+### [scan]
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `strategy` | `auto\|row_group_range\|serial_read` | `auto` | How a parquet scan is split into tasks. |
+| `max_tasks` | `int, min 0` | `0` | Cap on scan tasks per source; 0 chooses from the scan size, workers and consumers. |
+| `target_rows_per_task` | `int, min 1` | `1048576` | Rows a scan task aims to read. |
+| `target_bytes_per_task` | `int, min 1` | `67108864` | Bytes a scan task aims to read. |
+| `tiny_input_rows` | `int, min 0` | `0` | Scans of at most this many rows are not split; 0 splits every scan. |
+
+### [join]
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `table` | `row\|legacy` | `row` | Hash table of an inner equi-join with a fixed build side. |
+| `row_probe_hold_bytes` | `int, min 0` | `16777216` | Probe bytes a row join task holds while its build runs; 0 disables the hold. |
+| `runtime_filters` | `true\|false` | `true` | Push join runtime filters to the probe side scans. |
+| `force_runtime_filters` | `true\|false` | `false` | Emit a runtime filter wherever a build side exists, ignoring selectivity estimates. |
+
+### [shuffle]
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `partitions` | `int, min 0` | `0` | Partition count of a hash shuffle; 0 chooses from the input lanes and workers. |
+| `max_partitions` | `int, min 0` | `0` | Upper bound of the partition count; 0 means no bound beyond partitions. |
+| `queue` | `int, min 1` | `1` | Rowset queue capacity per shuffle lane. |
+| `target_rows` | `int, min 1` | `16384` | Target rows per materialized shuffle batch. |
+| `max_rows` | `int, min 1` | `65536` | Maximum rows per materialized shuffle batch. |
+| `target_bytes` | `int, min 1` | `1048576` | Byte target for shuffle output and retained inputs. |
+
+### [aggregate]
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `cascade_global` | `true\|false` | `false` | Parallelize global aggregates as partial, gather, combine. |
+| `partial` | `true\|false` | `true` | Insert a partition-local partial aggregate before a repartition when statistics predict a reduction. |
+| `partial_min_input_rows` | `int, min 0` | `1048576` | Estimated input rows from which a partial aggregate is considered. |
+| `partial_min_reduction_factor` | `int, min 1` | `8` | Estimated row reduction a partial aggregate must reach. |
+
+### [instrumentation]
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `operators` | `true\|false` | `false` | Report per-operator statistics to stderr. |
+| `row_group_predicate` | `true\|false` | `false` | Report row group predicate decisions to stderr. |
+
+### [late_materialization]
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | `true\|false` | `true` | Fetch wide columns after the rows are chosen when the cost model says it pays. |
+| `max_rows` | `int, min 1` | `100` | Maximum statically known output rows. |
+| `min_savings` | `number, min 1` | `2` | Factor by which the fetched bytes must shrink. |
+
+### [optimizer]
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `cbo` | `true\|false` | `true` | Reorder joins by cost. |
+| `dump_passes` | `true\|false` | `false` | Dump the plan to stderr after each optimizer pass. |
+
+### [jit]
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `cache_dir` | `string` | (empty) | Persistent cache of compiled kernel dependencies; empty disables it. |
+
+### [io]
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `arrow_memory_pool` | `auto\|system\|default\|jemalloc\|mimalloc` | `auto` | Allocator behind parquet reads. |

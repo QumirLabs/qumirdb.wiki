@@ -59,7 +59,7 @@ current hash-shuffle graph, with no change to the task graph.
 selects it for an inner equi-join with no residual whose build side lowering
 fixed (the 10:1 asymmetry rule or a runtime filter). Outer, semi, anti and mark
 joins, residual predicates and joins with an adaptive build side stay on the
-symmetric table. `--join-table legacy` (`TJoinSettings::Table`) selects the
+symmetric table. `[join] table = legacy` (`TJoinSettings::Table`) selects the
 symmetric table for every join. The browser runtime drives only the symmetric
 protocol, so `plan_export` forces `Legacy`.
 

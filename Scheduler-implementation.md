@@ -20,7 +20,7 @@ policy is in [threaded_scheduler.cpp](https://github.com/resetius/qumirdb/blob/f
 
 Current defaults include 4 rowset slots per ordinary connection lane, a 1024
 ready-queue capacity, and the scan/shuffle/aggregate settings in
-[settings.h](https://github.com/resetius/qumirdb/blob/f5e786f35ed95cdaa452eeaf31da5bca18071771/qdb/scheduler/settings.h). Use `--scheduler-counters` to inspect
+[settings.h](https://github.com/resetius/qumirdb/blob/f5e786f35ed95cdaa452eeaf31da5bca18071771/qdb/scheduler/settings.h). Use `--queue:debug_counters=true` to inspect
 rescheduling, input waits, output blocking, and ready-queue work.
 
 The detailed task/processor tables and earlier JS dispatcher proposals removed

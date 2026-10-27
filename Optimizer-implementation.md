@@ -12,11 +12,11 @@ Implementation reference checked against [`f5e786f`](https://github.com/resetius
 - Estimates: [estimate_stats.cpp](https://github.com/resetius/qumirdb/blob/f5e786f35ed95cdaa452eeaf31da5bca18071771/qdb/plan/passes/estimate_stats.cpp).
 - Shared definition/reuse: [cte_reuse.cpp](https://github.com/resetius/qumirdb/blob/f5e786f35ed95cdaa452eeaf31da5bca18071771/qdb/plan/passes/cte_reuse.cpp).
 
-`QDB_DUMP_PASSES=1` prints intermediate plans. `--nocbo` selects the heuristic
+`--optimizer:dump_passes=true` prints intermediate plans. `--optimizer:cbo=false` selects the heuristic
 ordering path; `--verbose` also prints physical/runtime diagnostics.
 
 ```sh
-QDB_DUMP_PASSES=1 ./build/bin/qdb --sql --data /path/to/parquet -i query.sql
+./build/bin/qdb --sql --data /path/to/parquet -i query.sql --optimizer:dump_passes=true
 ./build/bin/qdb --sql --verbose --data /path/to/parquet -i query.sql
 ```
 
@@ -32,7 +32,7 @@ examples formerly used to reproduce optimizer plans are retained below.
 ## Reproducing the plans
 
 ```sh
-QDB_DUMP_PASSES=1 ./build/bin/qdb --sql --data <dir> -i q.sql   # plan after every pass
+./build/bin/qdb --sql --data <dir> -i q.sql --optimizer:dump_passes=true   # plan after every pass
 ./build/bin/qdb --sql --verbose --data <dir> -i q.sql           # logical + runtime plan + scheduler graph
 ```
 

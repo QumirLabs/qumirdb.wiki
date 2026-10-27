@@ -223,28 +223,31 @@ ORDER BY tests use explicit tie-breaking keys. All variants share plan and resul
 goldens; a disagreement is a failure. A non-executing case compares only its plan.
 
 `test_reg` enables a persistent JIT dependency cache in `test_reg_jit_cache`
-beside the executable. `--jit-cache-dir <path>` overrides that location.
+beside the executable. `--jit:cache_dir=<path>` overrides that location.
 Executing cases use this cache; query-specific kernels are still compiled.
 
 ## Run options
 
-The run settings are command-line flags of `test_reg`, parsed once in `main` into
+The run settings are command-line arguments of `test_reg`, parsed once in `main` into
 `TRegTestOptions` and passed down explicitly; no code below `main` reads the
-environment. Both `--flag value` and `--flag=value` work, and gtest flags pass
-through. A flag value that is not accepted fails at once and lists the accepted ones.
+environment, and `test_reg` does not read the default `qdb.ini`. The engine settings
+are those of `qdb`: `--config <path>` and `--section:key=value`, listed in the
+[Settings reference](Settings-reference). They apply on top of what each case variant
+sets, and only the keys given do. A key or value that is not accepted fails at once
+and lists the accepted ones. gtest flags pass through.
 
-| flag | effect |
+| argument | effect |
 |---|---|
-| `--join-table row\|legacy` | Inner join hash table of every executed case. The default is `row`. `qdb --join-table` accepts the same names. |
+| `--join:table=row\|legacy` | Inner join hash table of every executed case. The default is `row`; `qdb` accepts the same setting. |
 | `--timing` | Reports parsing, planning, optimization, golden comparison, lowering, JIT, and execution separately. Disabled execution reports zero lowering, JIT, execution, and result-comparison times. |
 | `--trace-fixtures` | Logs actual input reads, Parquet writes, and preparation time. |
-| `--jit-cache-dir <path>` | JIT dependency cache directory. |
-| `--dump-passes` | Dumps the plan to stderr after each optimizer pass. |
-| `--arrow-memory-pool auto\|system\|default\|jemalloc\|mimalloc` | Allocator of Parquet reads. |
+| `--jit:cache_dir=<path>` | JIT dependency cache directory. |
+| `--optimizer:dump_passes=true` | Dumps the plan to stderr after each optimizer pass. |
+| `--io:arrow_memory_pool=auto\|system\|default\|jemalloc\|mimalloc` | Allocator of Parquet reads. |
 
 `ctest` passes the CMake variable `QDB_JIT_CACHE_DIR` to `test_reg` as
-`--jit-cache-dir`. Configuring with `-DQDB_TEST_REG_VARIANTS=ON` adds the ctest entry
-`test_reg_legacy_join`, the whole suite with `--join-table legacy`. A full pass costs
+`--jit:cache_dir=`. Configuring with `-DQDB_TEST_REG_VARIANTS=ON` adds the ctest entry
+`test_reg_legacy_join`, the whole suite with `--join:table=legacy`. A full pass costs
 as much as `test_reg_0..3` together, so it is off by default and CI does not run it.
 
 ## Commands and canonization

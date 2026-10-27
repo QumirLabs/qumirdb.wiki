@@ -58,15 +58,15 @@ source and then turns row locators on.
 
 ## CLI and Browser
 
-These CLI options control the rule:
+These settings control the rule (see [Settings reference](Settings-reference)):
 
 ```text
---late-materialization=auto|off
---late-materialization-max-rows <n>
---late-materialization-min-savings <factor>
+--late_materialization:enabled=true|false
+--late_materialization:max_rows=<n>
+--late_materialization:min_savings=<factor>
 ```
 
-`auto` is the default. The default maximum is 100 rows. The default minimum
+`enabled = true` is the default. The default maximum is 100 rows. The default minimum
 cost factor is 2.0. With `--verbose`, QDB prints the planner decision and its
 byte estimates.
 
