@@ -49,6 +49,15 @@ capacity and growth are observed at batch boundaries before state is destroyed.
 Geometric capacity changes preserve the number of successful rehashes even when
 several occur inside one batch. Initial reservation is not a rehash.
 
+A hash table in the row layout reports `RowRebuilds` and `RowMovedFromSlots`
+next to its groups, capacity and memory. The move from a swiss table counts as
+one rehash, and so does each later rebuild of the row entries. The swiss
+doublings count up to the slots the table moved from; a move from 1,024 slots to
+2^20 entries is no longer ten rehashes. The task and stage lines print
+`hash_row_layout_tasks`, the number of tasks whose table is in the row layout at
+the end, row joins included (`null` where hash tables are not observed). See
+[Adaptive aggregate hash table](Adaptive-aggregate-hash-table#settings-and-diagnostics).
+
 Buffered exchanges account the full visible payload of retained input owners,
 including inactive rows in sparse views. Partition views of one batch count
 that owner once per task. Measurement is cached for the lifetime of a retained

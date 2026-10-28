@@ -1,6 +1,6 @@
 # Aggregation implementation
 
-Implementation reference checked against [`f5e786f`](https://github.com/resetius/qumirdb/commit/f5e786f35ed95cdaa452eeaf31da5bca18071771). Fundamental explanations remain in [docs/arch](https://github.com/resetius/qumirdb/tree/master/docs/arch).
+The row layout parts are checked against [`5a4da2b`](https://github.com/QumirLabs/qumirdb/commit/5a4da2b5). Implementation reference checked against [`f5e786f`](https://github.com/resetius/qumirdb/commit/f5e786f35ed95cdaa452eeaf31da5bca18071771). Fundamental explanations remain in [docs/arch](https://github.com/resetius/qumirdb/tree/master/docs/arch).
 
 ## Generated and runtime entrypoints
 
@@ -19,15 +19,26 @@ agg_finish_rowset(table, output) -> i64
 | 0 | Initialize | Power-of-two capacity, at least 8 |
 | 1 | Update batch | Unused |
 | 2 | Destroy | Unused |
+| 3 | InitRows | Groups the row layout's entries are sized for; only for kernels with a row layout |
+| 4 | SwitchToRowsAt | Groups at which a growing swiss table moves to rows instead of rehashing |
+| 5 | ExpectRowGroups | Groups the move sizes the entries for, when that is more than twice the groups moved |
 
-`TAggregateProcessor` in [aggregate_exec.cpp](https://github.com/resetius/qumirdb/blob/f5e786f35ed95cdaa452eeaf31da5bca18071771/qdb/exec/aggregate_exec.cpp)
+Ops 3 to 5 exist only in kernels that have a row layout (`spec.AggregateRowLayout`,
+set by `AggregateMayUseRowLayout`); any other kernel returns 0 for them and leaves
+the table as it is. The row layout is in
+[aggregation_rows.oz](https://github.com/QumirLabs/qumirdb/blob/5a4da2b5/qdb/kernel/aggregation/aggregation_rows.oz)
+on the shared [row_table.oz](https://github.com/QumirLabs/qumirdb/blob/5a4da2b5/qdb/kernel/row_table.oz).
+Its design, bound and settings are in
+[Adaptive aggregate hash table](Adaptive-aggregate-hash-table).
+
+`TAggregateProcessor(kernels, plan)` in [aggregate_exec.cpp](https://github.com/resetius/qumirdb/blob/f5e786f35ed95cdaa452eeaf31da5bca18071771/qdb/exec/aggregate_exec.cpp)
 defers initialization, feeds selected batches, and invokes output finalization.
 Kernel-owned output uses `DestroyKernelOwnedRowSet`. It must not retain pointers
 into the destroyed table arena.
 
 ## Table layout
 
-The 104-byte external `HashTable` is defined in
+The external `HashTable` is 304 bytes (256 on wasm32). It is defined in
 [qumirdb.cpp](https://github.com/resetius/qumirdb/blob/f5e786f35ed95cdaa452eeaf31da5bca18071771/qdb/modules/qumirdb.cpp) and mirrored by the processor.
 
 | Field | Storage |
@@ -40,6 +51,9 @@ The 104-byte external `HashTable` is defined in
 | OwnedBlocks / OwnedBlockCount / OwnedBlockCapacity | Arena registry |
 | Capacity / Size | Table capacity and group count |
 | NumAggs / NumKeys / KeySize | Reducer/key layout metadata |
+| RowArena / RowTable / RowScratch | Row layout: the arena of rows, the table of entries and the lookup scratch, all zero while the table is swiss |
+| RowSwitchGroups / RowExpectedGroups | Op 4 and op 5 arguments |
+| RowRebuilds / RowMovedFromSlots | Instrumentation: the move counts once, then each rebuild of the entries; the slots the table moved from |
 
 [swiss_group.oz](https://github.com/resetius/qumirdb/blob/f5e786f35ed95cdaa452eeaf31da5bca18071771/qdb/kernel/aggregation/swiss_group.oz) selects portable
 SWAR, ARM NEON, or SSE2 group matching. SSE2 uses 16 slots; portable/NEON use 8.

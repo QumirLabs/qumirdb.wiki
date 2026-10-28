@@ -86,6 +86,7 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 | `partial` | `true\|false` | `true` | Insert a partition-local partial aggregate before a repartition when statistics predict a reduction. |
 | `partial_min_input_rows` | `int, min 0` | `1048576` | Estimated input rows from which a partial aggregate is considered. |
 | `partial_min_reduction_factor` | `int, min 1` | `8` | Estimated row reduction a partial aggregate must reach. |
+| `table` | `auto\|swiss\|row` | `auto` | Hash table of a grouped aggregate task: `auto` starts swiss and moves to the row layout when the table grows past the bound, `swiss` never uses rows, `row` starts in rows. See [Adaptive aggregate hash table](Adaptive-aggregate-hash-table#settings-and-diagnostics). |
 
 ### [instrumentation]
 

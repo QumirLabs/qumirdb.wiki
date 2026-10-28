@@ -65,8 +65,11 @@ protocol, so `plan_export` forces `Legacy`.
 
 ### Layout
 
-The design follows DuckDB's `JoinHashTable` (`join_hashtable.cpp`, `ht_entry.hpp`).
-The table itself, its build and the key pass of the probe are oz code in
+The arena, the table of entries and the lookup passes are the shared row table,
+[qdb/kernel/row_table.oz](https://github.com/QumirLabs/qumirdb/blob/master/qdb/kernel/row_table.oz)
+(`RowArena`, `RowTable`, `RowScratch`, `ra_*`, `rt_*`), which the aggregate's row
+layout also uses; see [Adaptive aggregate hash table](Adaptive-aggregate-hash-table).
+The join's build and the key pass of the probe are oz code in
 [join_rows.oz](https://github.com/resetius/qumirdb/blob/779432a23f6d5ee2518c5f0ee85677851a628fb5/qdb/kernel/join/join_rows.oz),
 generic over the join's key struct (`jr_build_rows [Key]`, `jr_probe_candidates [Key]`).
 [join_gen.cpp](https://github.com/resetius/qumirdb/blob/779432a23f6d5ee2518c5f0ee85677851a628fb5/qdb/kernel/join_gen.cpp)
@@ -74,15 +77,15 @@ generates only what depends on the schema: the row layout, reading and hashing
 the key from the batch columns, the payload stores, the output gathers and the
 dispatch.
 
-- **Arena** (`JoinArena`): build rows in fixed-size blocks; a row is
+- **Arena** (`RowArena`): build rows in fixed-size blocks; a row is
   `[hash, later next pointer][LookupKey struct][one validity byte per nullable payload column][payload values]`.
   Fixed-width values are copied. A string payload is a `StringView` into the
   input batch, which the processor retains for that reason, so string bytes are
   copied once, into the output.
-- **Table** (`JoinTable`): one `u64` entry per slot, a 16-bit salt (hash bits
+- **Table** (`RowTable`): one `u64` entry per slot, a 16-bit salt (hash bits
   16..31) above a 48-bit row pointer; 0 is empty. Capacity is the next power of
   two at least twice the row count, fixed after the build, so there is no
-  rehash. Index and salt come from the top bits of the hash after `jrt_mix`
+  rehash. Index and salt come from the top bits of the hash after `rt_mix`
   (one Fibonacci multiply), because the hash shuffle partitions a join by the
   low bits and a short-string hash is weak in its top bits; see
   [QumirDB hash join speedup](Local-join-speedup#fibonacci-hashing-what-the-mix-is-and-when-to-use-it).
@@ -106,7 +109,7 @@ arena), `Build` (`jr_build_rows`: size the table and link every row),
 
 1. generated: the key and hash of every selected row with a valid key. The hash
    comes from `TRowSet::Hash` when the shuffle computed it. The key is saved in
-   `JoinScratch.Keys`, so this is the only pass that reads the batch.
+   `RowScratch.Keys`, so this is the only pass that reads the batch.
 2. `jr_seek_all`: the salted entry of every row, by linear probing until an
    empty entry or a salt match.
 3. `jr_probe_candidates`: the key comparison of the candidates. A match emits

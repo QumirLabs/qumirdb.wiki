@@ -4,16 +4,35 @@ GROUP BY over millions of groups spent most of its CPU time in the aggregate's
 hash table. In ClickBench q32, `GROUP BY WatchID, ClientIP` over 100 million
 rows, 74% of the CPU went to the aggregate, and its tables took 11 GB. QumirDB
 now has two hash tables for the aggregate. One is laid out for tables that fit
-in the cache, and the other for tables that do not. Each task picks one from
-the estimates and moves to the second one at run time if it grows past the
-bound. **ClickBench went from 14.20 to 12.84 s (−9.6%)** and q32 alone from
-1.67 to 0.66 s. **TPC-H SF100 q18 went from 2.83 to 2.05 s** and **TPC-DS SF100
-q78 from 11.47 to 10.06 s**. Queries with small GROUP BYs stayed where they
-were, and the hash memory of q32 fell from 11.0 to 8.0 GB.
+in the cache, and the other for tables that do not. Every task starts with the
+first one and moves to the second at run time, once its table grows past the
+bound; the estimates only size the second table. Under the default `auto`,
+**ClickBench (43 queries) went from 14.33 to 12.87 s, a ratio of 0.898 to
+master**, and q32 alone to 0.40 and q09 to 0.70 of master. **TPC-H SF100 q18**
+runs at 0.74 of master and **TPC-DS SF100 q78** at 0.85. The suites with small
+GROUP BYs stayed where they were: TPC-H SF10 at 1.000 and TPC-DS SF10 at 0.991.
+DISTINCT queries, which have no aggregate states, keep the old table and run at
+master's level. The price is about 85 ms more JIT compile time on a cold cache
+for ClickBench q32, because an aggregate that may move also compiles the row
+kernels; a warm cache loads them.
 
-The change is [#361](https://github.com/QumirLabs/qumirdb/pull/361) (issue
-[#352](https://github.com/QumirLabs/qumirdb/issues/352)). The prototype and its
-microbenchmark are [#353](https://github.com/QumirLabs/qumirdb/pull/353).
+The change came in five pull requests, split from the reference
+[#361](https://github.com/QumirLabs/qumirdb/pull/361) (issue
+[#352](https://github.com/QumirLabs/qumirdb/issues/352)), which stays open:
+
+- [#363](https://github.com/QumirLabs/qumirdb/pull/363): the row table is named
+  after rows and moves out of the join;
+- [#366](https://github.com/QumirLabs/qumirdb/pull/366): the aggregate generator
+  shares the per-row update and the group projection;
+- [#369](https://github.com/QumirLabs/qumirdb/pull/369): the row layout in the
+  aggregate table and the move from the swiss table (kernel);
+- [#373](https://github.com/QumirLabs/qumirdb/pull/373): the planning, the
+  `[aggregate] table` setting, the instrumentation and the regression suite;
+- [#375](https://github.com/QumirLabs/qumirdb/pull/375): the documentation in
+  docs/arch and this wiki.
+
+The prototype and its microbenchmark are
+[#353](https://github.com/QumirLabs/qumirdb/pull/353).
 
 ## The starting point: one table, two jobs
 
@@ -42,10 +61,16 @@ table would work for the aggregate.
 
 A group in the row layout is one row of the arena: the hash, the key, and then
 every state of the group. One update touches one or two cache lines, against
-three plus one per state in the old table. Richter, Alvarez and Dittrich found
-the same about array-of-structs layouts: once a linear-probing table is larger
-than the cache, an array of structs touches fewer cache lines than a structure
-of arrays ([PVLDB 9(3), 2015](https://doi.org/10.14778/2850583.2850585)).
+three plus one per state in the old table. Richter, Alvarez and Dittrich compare
+an array of structs with a structure of arrays for linear probing
+([PVLDB 9(3), 2015, Section 7](https://doi.org/10.14778/2850583.2850585)). An
+array of structs touches fewer cache lines while probe sequences are short,
+because a successful probe finds the key and its value in one cache line where
+a structure of arrays reads at least two. On a table of 2^27 slots (2 GB), far
+larger than the caches, it was faster for insertions (by up to 50% at load 50%,
+10% at load 90%) and for lookups at low load factors with few unsuccessful
+lookups. The aggregate probes in that regime: its entries stay at most half
+full, and every lookup finds its group or inserts it.
 
 The aggregate is not a join, though:
 
@@ -104,14 +129,18 @@ from the estimates.
 ## Step 4: the row layout in the aggregate
 
 The arena, the entries and the lookup passes moved out of the join into a
-shared `join/row_table.oz`, so the join and the aggregate load the same
+shared `qdb/kernel/row_table.oz`, so the join and the aggregate load the same
 functions. The aggregate adds `aggregation/aggregation_rows.oz`.
 
 - **Row:** the hash, the key, then the state words in the same order as the
   old table's state buffers. Rows are 8-byte aligned; a row with an `i64` key
-  and one state word is 24 bytes.
+  and one state word is 24 bytes. A decimal key needs 16 bytes of alignment, so
+  with one the key offset, the key stride of the lookup scratch and the row size
+  are rounded up to 16.
 - **Entries:** 8 bytes each, a 16-bit salt above a 48-bit row pointer. They use
-  linear probing from the top bits of the mixed hash and are at most half full.
+  linear probing from the top bits of the mixed hash and are at most half full,
+  which keeps the probe sequences short
+  (Knuth, *The Art of Computer Programming*, vol. 3, section 6.4).
 
 ### Find-or-insert, per chunk of 2,048 rows
 
@@ -148,15 +177,31 @@ functions. The aggregate adds `aggregation/aggregation_rows.oz`.
 
 ### At planning
 
-A task expects the aggregate's estimated groups divided by its number of tasks.
-With `S` state words and rows of `R` bytes, it starts in the row layout when
+Every aggregate task with state words starts as a swiss table. The row layout
+can serve fixed-width keys and states only, so a string key or state keeps the
+swiss table. The bound `G` is the number of groups from which rows are faster.
+With `S` state words and rows of `R` bytes it is
 
 ```
-groups · R ≥ 8 MiB / S^1.5
+G = 8 MiB / S^1.5 / R
 ```
 
-and in the old table otherwise. A row table is sized from the estimate, so a
-well-estimated table ends near load 1/2.
+for example 92,681 groups for an `i64` key with two state words. The task starts
+with at most the slots whose 7/8 load holds `G` groups, so the table has to
+grow, and with it move to rows, exactly when it reaches `G`. The estimate of the
+task's groups does not start the task in rows. Its only use is to size the
+entries at the move (see below).
+
+This is option B of the design discussion. Option A, in the reference
+[#361](https://github.com/QumirLabs/qumirdb/pull/361), started a task in rows
+when its estimated groups were at least `G`. A tenfold overestimate then left a
+small table in rows, where a table that fits in the cache costs up to twice as
+much per row. With B a wrong estimate costs at most a larger first allocation of
+the row entries, and that is capped.
+
+A grouping without aggregates (DISTINCT, the deduplication of
+`COUNT(DISTINCT x)` or of an IN subquery) has no state words, so rows save no
+reads. It stays a swiss table with master's sizing under `auto`.
 
 ### Where the bound comes from
 
@@ -183,53 +228,104 @@ Estimates can be wrong. In
 [#342](https://github.com/QumirLabs/qumirdb/issues/342) TPC-DS q98 estimates
 141,573 groups and gets 15,070. So the choice is also made at run time:
 
-- An old table that has to grow while it holds at least the bound's number of
-  groups does not rehash. It moves its groups, in their dense order, into rows,
-  and the rest of the batch continues there.
+- An old table that has to grow while it holds at least `G` groups does not
+  rehash. It moves its groups, in their dense order, into rows, and the rest of
+  the batch continues there.
 - The move happens exactly when the table would be rewritten anyway.
+- The entries of the move are sized for the larger of twice the groups moved
+  and the estimated groups of the task. That estimate is capped by the groups
+  that the byte budget of the swiss slots holds, so a grossly overrated estimate
+  ([#342](https://github.com/QumirLabs/qumirdb/issues/342)) cannot allocate more
+  than a swiss table would have. A table that is sized right does not rebuild
+  its entries again.
 - There is no way back. A small row table loses only 1–4 ns per row.
 
-The choice shows in the task labels (`aggregate [row table]`,
-`aggregate [swiss table, rows from 349525 groups]`), in `--verbose` and in the
-operator instrumentation. `--aggregate-table auto|swiss|row` forces either
-variant.
+## Settings and diagnostics
+
+**The setting** is `[aggregate] table = auto|swiss|row`
+(`TAggregateSettings::Table`, `EAggregateTableKind`), described in the
+[Settings reference](Settings-reference#aggregate). On the command line of `qdb`
+and `test_reg` it is `--aggregate:table=row`. There is no separate flag and no
+environment variable.
+
+| value | effect |
+|---|---|
+| `auto` (default) | Start swiss, move to rows at `G` groups, as above. |
+| `swiss` | Master's code: the kernels have no row layout. |
+| `row` | Start in rows, with entries for the estimated groups (capped). |
+
+`AggregateMayUseRowLayout` decides `spec.AggregateRowLayout`, the gate of the
+kernels: set under `row`, and under `auto` for an aggregate with state words.
+With `swiss`, and for a grouping without aggregates under `auto`, the kernels
+carry no row layout. A string key or state, and groups over an empty input, have
+none either. The browser export keeps every aggregate swiss.
+
+**Diagnostics**
+
+- The task labels name the table: `aggregate [swiss table, rows from G groups,
+  sized for N]`, `aggregate [row table]` and `aggregate [swiss table]`.
+- The scheduler diagnostics of `--verbose` print the setting as
+  `aggregate_table=`.
+- The operator instrumentation (`--instrumentation`) prints
+  `hash_row_layout_tasks`, the number of tasks whose table is in rows at the end,
+  row joins included. See [Operator instrumentation](Operator-instrumentation).
+
+**Tests and benchmarks**
+
+- The regression suite `aggregate_row_layout` crosses `G` with SQL, including
+  `estimated_groups.sql`, where the move is sized from the estimate. See
+  [SQL regression tests](SQL-regression-tests#run-options) for running the whole
+  suite with `--aggregate:table=row`.
+- The microbenchmark behind the bound is `DISABLED_LayoutMicrobenchmark` in
+  `test_aggregate_table`, a Release build:
+
+  ```sh
+  build/test/test_aggregate_table --gtest_also_run_disabled_tests \
+    --gtest_filter='*LayoutMicrobenchmark*' --bench-tasks=18 --bench-max-groups=16777216
+  ```
+
+  `--bench-tasks=N` runs N tasks side by side (default 1), and
+  `--bench-max-groups=N` stops at N groups per task (default 16 Mi).
 
 ## Results
 
-Master and the PR ran as separate binaries, and a third variant forced the old
-table through the PR's code. Rounds were interleaved, the cells are medians, and
-the machine was an Apple M5 Pro with 18 workers.
+The final comparison is that of [#373](https://github.com/QumirLabs/qumirdb/pull/373):
+master and the PR as separate binaries, the PR with `[aggregate] table` set to
+`auto`, `swiss` and `row`. The machine was an Apple M5 Pro with 18 workers, a
+warm JIT cache for each binary and setting, rounds interleaved after one
+warm-up, and the cells are medians. Ratios are to master; the focus queries ran
+7 rounds, the full suites and SF100 3.
 
-| | master, s | PR, s |
-|---|---:|---:|
-| ClickBench, all 43 queries | 14.20 | 12.84 |
-| ClickBench q32 | 1.67 | 0.66 |
-| ClickBench q09 | 0.459 | 0.325 |
-| ClickBench q31 | 0.351 | 0.252 |
-| ClickBench q30 | 0.297 | 0.224 |
-| ClickBench q15 | 0.202 | 0.181 |
-| TPC-H SF10 q18 | 0.220 | 0.201 |
-| TPC-DS SF10 q78 | 0.632 | 0.560 |
-| TPC-H SF10, all | 3.913 | 3.903 |
-| TPC-DS SF10, all | 24.81 | 24.75 |
-| TPC-H SF100 q18 | 2.83 | 2.05 |
-| TPC-DS SF100 q78 | 11.47 | 10.06 |
+| | master, s | `auto`, s | ratio |
+|---|---:|---:|---:|
+| ClickBench, all 43 queries | 14.33 | 12.87 | 0.898 |
+| ClickBench q32 | 1.696 | 0.675 | 0.40 |
+| ClickBench q09 | 0.461 | 0.323 | 0.70 |
+| ClickBench q31 | 0.362 | 0.266 | 0.73 |
+| ClickBench q30 | 0.308 | 0.236 | 0.77 |
+| TPC-DS SF10 q78 | 0.623 | 0.560 | 0.90 |
+| TPC-H SF10, all 22 queries | 3.94 | 3.94 | 1.000 |
+| TPC-DS SF10, all 103 queries | 23.86 | 23.65 | 0.991 |
+| TPC-H SF100 q18 | 2.955 | 2.201 | 0.74 |
+| TPC-DS SF100 q78 | 11.714 | 10.011 | 0.85 |
 
-- **q32** gained 1.0 s against the expected 0.6–0.7 s. Its 18 tasks hold 5.6M
-  groups each, its CPU fell from 28.2 to 10.6 s, and its peak RSS from 16.1 to
-  13.8 GiB.
-- **q15** got faster, not slower: with one state and 0.98M groups per task it
-  is just above the bound measured with 18 tasks.
+- **q32** gained 1.0 s. Its CPU fell from 28.4 to 10.8 s and its peak RSS from
+  16.1 to 13.9 GiB. Its 18 tasks hold 5.6M groups each.
+- **`swiss`** is at master's level (0.995 on ClickBench), and **`row`** equals
+  `auto` on the suites, so the move costs nothing measurable.
 - **q16, q18 and q33** group by strings, keep the old table and did not move.
-- **The three CTE aggregates of q78 at SF100** (48.7M, 13.0M and 25.8M groups)
-  used 9.2 s of CPU instead of 31.0 s, and 9.1 GB of hash memory instead of
-  12.8 GB. The peak RSS of the query did not change: it comes from a join of
-  these CTEs ([#334](https://github.com/QumirLabs/qumirdb/issues/334)).
-- **Small GROUP BYs** (11 interleaved rounds) took 1.150 s against 1.149 s in
-  ClickBench and 0.638 s against 0.641 s in TPC-DS SF10.
-- **Results** are equal on master and the PR in every variant. The only
-  differences are row order under a partial ORDER BY and ties under LIMIT, and
-  checksums of the complete grouped results match.
+- **DISTINCT queries** (ClickBench q04, q05, q08, q10, q11, q13, q14, q22, q23
+  and TPC-DS q16, q38, q87, q94, q95) are at master's level, 0.93 to 1.03.
+  They have no state words and stay swiss.
+- **No query** of the full suites is slower than master by more than 5% and
+  10 ms under `auto` or `swiss`.
+- **Compile time** on a cold JIT cache: ClickBench q32 takes 0.500 s of LLVM
+  against 0.416 s on master, about 85 ms for the row kernels. TPC-DS q74 does not
+  change.
+- **Results** are equal to master's, apart from row order under a partial
+  ORDER BY and ties under LIMIT. TPC-DS q49 differs under `row` only, because
+  master computes it wrongly through
+  [#163](https://github.com/QumirLabs/qumirdb/issues/163).
 
 ## What we learned
 
@@ -247,16 +343,14 @@ the machine was an Apple M5 Pro with 18 workers.
 ## Next steps
 
 - Scale the bound with the number of tasks that share the cache.
-- Overestimates: a task whose estimate is ten times too high starts in rows and
-  stays there. Starting every task in the old table and relying only on the
-  move would avoid that, at the cost of one move per large task.
 - A lower load for small row tables: at 8K–64K groups, 3.8 ns per row at load
   1/4 against 5.8 ns at load 1/2.
 - String keys and string states in rows.
-- Rename the shared structures (`JoinArena`, `JoinTable`, `JoinScratch`) to
-  `Row*`, now that the aggregate uses them too.
 
 ## References
+
+- D. E. Knuth. The Art of Computer Programming, vol. 3: Sorting and Searching,
+  2nd ed., section 6.4. Addison-Wesley, 1998.
 
 - K. Richter, V. Alvarez, J. Dittrich. A seven-dimensional analysis of hashing
   methods and its implications on query processing. PVLDB 9(3), 2015.

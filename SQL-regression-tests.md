@@ -239,6 +239,7 @@ and lists the accepted ones. gtest flags pass through.
 | argument | effect |
 |---|---|
 | `--join:table=row\|legacy` | Inner join hash table of every executed case. The default is `row`; `qdb` accepts the same setting. |
+| `--aggregate:table=auto\|swiss\|row` | Hash table of every grouped aggregate task. The default is `auto`; see [Adaptive aggregate hash table](Adaptive-aggregate-hash-table#settings-and-diagnostics). |
 | `--timing` | Reports parsing, planning, optimization, golden comparison, lowering, JIT, and execution separately. Disabled execution reports zero lowering, JIT, execution, and result-comparison times. |
 | `--trace-fixtures` | Logs actual input reads, Parquet writes, and preparation time. |
 | `--jit:cache_dir=<path>` | JIT dependency cache directory. |
@@ -247,8 +248,10 @@ and lists the accepted ones. gtest flags pass through.
 
 `ctest` passes the CMake variable `QDB_JIT_CACHE_DIR` to `test_reg` as
 `--jit:cache_dir=`. Configuring with `-DQDB_TEST_REG_VARIANTS=ON` adds the ctest entry
-`test_reg_legacy_join`, the whole suite with `--join:table=legacy`. A full pass costs
-as much as `test_reg_0..3` together, so it is off by default and CI does not run it.
+`test_reg_legacy_join`, the whole suite with `--join:table=legacy`, and
+`test_reg_row_aggregate`, the whole suite with `--aggregate:table=row`. A full pass
+costs as much as `test_reg_0..3` together, so they are off by default and CI does not
+run them.
 
 ## Commands and canonization
 
