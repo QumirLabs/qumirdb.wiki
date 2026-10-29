@@ -83,9 +83,11 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `cascade_global` | `true\|false` | `false` | Parallelize global aggregates as partial, gather, combine. |
-| `partial` | `true\|false` | `true` | Insert a partition-local partial aggregate before a repartition when statistics predict a reduction. |
+| `partial` | `true\|false` | `true` | Insert a partition-local partial aggregate before a repartition unless statistics predict too little reduction. |
 | `partial_min_input_rows` | `int, min 0` | `1048576` | Estimated input rows from which a partial aggregate is considered. |
-| `partial_min_reduction_factor` | `int, min 1` | `8` | Estimated row reduction a partial aggregate must reach. |
+| `partial_min_reduction_factor` | `int, min 1` | `8` | Row reduction a partial aggregate must reach, estimated when planned or observed at run time. |
+| `partial_sample_rows` | `int, min 1` | `1048576` | Rows a partial aggregate planned without an estimate hashes before it judges its observed reduction. |
+| `partial_max_groups` | `int, min 1` | `1048576` | Groups at which a partial aggregate emits its table and restarts it empty. |
 | `table` | `auto\|swiss\|row` | `auto` | Hash table of a grouped aggregate task: `auto` starts swiss and moves to the row layout when the table grows past the bound, `swiss` never uses rows, `row` starts in rows. See [Adaptive aggregate hash table](Adaptive-aggregate-hash-table#settings-and-diagnostics). |
 
 ### [instrumentation]
