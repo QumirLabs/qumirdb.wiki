@@ -51,15 +51,16 @@ nullable. The rows with a DECIMAL side are applied by `ExpandDecimal` instead
 `BinInt` storage, so the cast is lowered where the scale of its result is still known
 to the arithmetic around it. Decimal arithmetic aligns its operands through the same
 rows (`DecimalValueAtScale`, `DecimalValueAsDouble`). A cast without a row stays a
-plain Qumir `cast` (numeric widening, the `DATE` overloads of `qumirdb.oz`). A cast
-to VARCHAR without a row is rejected with `CAST from <type> to VARCHAR is not
-implemented`: Qumir's own error there names the generic `nullable_from_value [T]`
-candidate and misleads.
+plain Qumir `cast` (numeric widening, the `DATE` overloads and the `cast` operators of
+`qumirdb.oz`). A cast to VARCHAR that neither a row nor an operator converts (DOUBLE,
+DECIMAL; [#393](https://github.com/QumirLabs/qumirdb/issues/393)) is rejected with
+`CAST from <type> to VARCHAR is not implemented`: Qumir would report the unresolved
+cast only when the kernel is compiled, and with a misleading message
+([qumir#163](https://github.com/QumirLabs/qumir/issues/163)).
 
 | Rule | Expansion |
 |---|---|
 | integer -> VARCHAR | `qdb_string_from_i64(__arena__, cast(x, i64))` for a signed width, `qdb_string_from_u64(__arena__, cast(x, u64))` for an unsigned one (a u64 above 2^63-1 has no i64); both write the digits to the scratch arena like the bytes of `||`. |
-| boolean -> VARCHAR | `qdb_string_from_bool(x)`: `true` / `false`. |
 | VARCHAR -> DATE | `cast(qdb_sql_date(x), i32)`: keeps the `qumirdb.oz` parser once the planner has erased `DATE` to `i32`. |
 | integer -> DECIMAL | `qdb_decimal_from_i64(cast(x, i64), scale)` (decimal pass). |
 | double -> DECIMAL | `qdb_decimal_from_f64(x, scale)`: rounds to the target scale (decimal pass). |
@@ -70,12 +71,14 @@ candidate and misleads.
 A cast a one-argument function can express is not a row but a `cast` operator of
 `qumirdb.oz` (`(attrs (operator "cast"))`), which Qumir picks over its own
 conversion: boolean -> INTEGER / BIGINT / DOUBLE are `qdb_bool_to_i32/i64/f64`
-(1 or 0; Qumir's own cast would sign-extend the i1 to -1), and VARCHAR -> DATE is
-`qdb_sql_date`. The rows cover what an operator cannot: integer -> VARCHAR needs the
-kernel arena, a DECIMAL conversion needs the scale of the types, boolean -> VARCHAR
-hits a resolver limitation (an explicit `cast` to `StringView` fails while the generic
-`nullable_from_value [T]` is a candidate), and VARCHAR -> DATE loses its target when
-the planner erases `DATE` to `i32`.
+(1 or 0; Qumir's own cast would sign-extend the i1 to -1), boolean -> VARCHAR is
+`qdb_string_from_bool` (`true` / `false`), and VARCHAR -> DATE is `qdb_sql_date`. The
+planner spells VARCHAR as Qumir's `string`, which no operator produces, so
+`ExpandNullable` writes the target of a cast to VARCHAR as `StringView` (`CastTargetQ`)
+and expands such a cast even when nothing in the expression is nullable. The rows cover
+what an operator cannot: integer -> VARCHAR needs the kernel arena, a DECIMAL conversion
+needs the scale of the types, and VARCHAR -> DATE loses its target when the planner
+erases `DATE` to `i32`.
 
 Adding a cast is therefore first an operator in `qumirdb.oz`, and a row (source kind,
 target kind, builder) only when the operator cannot express it, with its function in
