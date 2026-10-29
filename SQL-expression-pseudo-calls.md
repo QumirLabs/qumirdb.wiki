@@ -40,6 +40,38 @@ not ordinary null propagation.
 | `qdb_is_null(x)` | SQL `IS NULL`: `!x.Valid` for `Nullable[T]`, and constant `false` for non-nullable `T`. |
 | `qdb_is_true(x)` | Predicate boundary used by `WHERE`, `HAVING`, join residuals, and `CASE WHEN`. It accepts a row only when the SQL value is true; `NULL` is not true. |
 
+## Cast rules
+
+SQL casts that Qumir does not convert itself are rows of one table in
+`qdb/kernel/cast_rules.cpp`. `ExpandNullable` asks the table for every `cast` of
+a plain value, wraps the operand's nullability around the result (`BuildNullStrict`),
+and forces the expansion of a ruled cast even when nothing in the expression is
+nullable. The rows with a DECIMAL side are applied by `ExpandDecimal` instead
+(`ApplyDecimalCastRule`): the lowered `qdb_decimal_*` call is typed as the scale-less
+`BinInt` storage, so the cast is lowered where the scale of its result is still known
+to the arithmetic around it. Decimal arithmetic aligns its operands through the same
+rows (`DecimalValueAtScale`, `DecimalValueAsDouble`). A cast without a row stays a
+plain Qumir `cast` (numeric widening, the `DATE` overloads of `qumirdb.oz`). A cast
+to VARCHAR without a row is rejected with `CAST from <type> to VARCHAR is not
+implemented`: Qumir's own error there names the generic `nullable_from_value [T]`
+candidate and misleads.
+
+| Rule | Expansion |
+|---|---|
+| integer -> VARCHAR | `qdb_string_from_i64(__arena__, cast(x, i64))`: the digits go to the scratch arena like the bytes of `||`. |
+| boolean -> VARCHAR | `qdb_string_from_bool(x)`: `true` / `false`. |
+| boolean -> integer, double | `if(x, 1, 0)` cast to the target; Qumir's own cast would sign-extend the i1 to -1. |
+| VARCHAR -> DATE | `cast(qdb_sql_date(x), i32)`: keeps the `qumirdb.oz` parser once the planner has erased `DATE` to `i32`. |
+| integer -> DECIMAL | `qdb_decimal_from_i64(cast(x, i64), scale)` (decimal pass). |
+| double -> DECIMAL | `qdb_decimal_from_f64(x, scale)`: rounds to the target scale (decimal pass). |
+| DECIMAL -> DECIMAL | the same scale is the identity; a larger one is `qdb_decimal_scale_up(x, delta)`; a scale down is rejected (decimal pass). |
+| DECIMAL -> double | `qdb_decimal_to_f64(x, scale)` (decimal pass). |
+| DECIMAL -> integer, bigint | `qdb_decimal_to_i32/i64(x, scale)`: round half away from zero and saturate; other widths are rejected (decimal pass). |
+
+Adding a cast is one row (source kind, target kind, builder) and, when it needs
+code, a function in `qumirdb.oz`, or an extern in `qumirdb_runtime.cpp` with its
+counterpart in `browser_runtime.js`.
+
 ## Kernel placeholders
 
 `__arena__` and `__regexes__` are identifier placeholders rather than calls.
