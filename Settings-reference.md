@@ -64,6 +64,7 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 |---|---|---|---|
 | `table` | `row\|legacy` | `row` | Hash table of an inner equi-join with a fixed build side. |
 | `row_probe_hold_bytes` | `int, min 0` | `16777216` | Probe bytes a row join task holds while its build runs; 0 disables the hold. |
+| `shared_max_aggregate_groups` | `int, min 0` | `65536` | Largest estimated group count of a partial aggregate above a shared build table whose groups the join key splits; more groups keep the partitioned join. |
 | `runtime_filters` | `true\|false` | `true` | Push join runtime filters to the probe side scans. |
 | `force_runtime_filters` | `true\|false` | `false` | Emit a runtime filter wherever a build side exists, ignoring selectivity estimates. |
 
