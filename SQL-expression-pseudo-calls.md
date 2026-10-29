@@ -60,7 +60,6 @@ candidate and misleads.
 |---|---|
 | integer -> VARCHAR | `qdb_string_from_i64(__arena__, cast(x, i64))` for a signed width, `qdb_string_from_u64(__arena__, cast(x, u64))` for an unsigned one (a u64 above 2^63-1 has no i64); both write the digits to the scratch arena like the bytes of `||`. |
 | boolean -> VARCHAR | `qdb_string_from_bool(x)`: `true` / `false`. |
-| boolean -> integer, double | `if(x, 1, 0)` cast to the target; Qumir's own cast would sign-extend the i1 to -1. |
 | VARCHAR -> DATE | `cast(qdb_sql_date(x), i32)`: keeps the `qumirdb.oz` parser once the planner has erased `DATE` to `i32`. |
 | integer -> DECIMAL | `qdb_decimal_from_i64(cast(x, i64), scale)` (decimal pass). |
 | double -> DECIMAL | `qdb_decimal_from_f64(x, scale)`: rounds to the target scale (decimal pass). |
@@ -68,9 +67,20 @@ candidate and misleads.
 | DECIMAL -> double | `qdb_decimal_to_f64(x, scale)` (decimal pass). |
 | DECIMAL -> integer, bigint | `qdb_decimal_to_i32/i64(x, scale)`: round half away from zero and saturate; other widths are rejected (decimal pass). |
 
-Adding a cast is one row (source kind, target kind, builder) and, when it needs
-code, a function in `qumirdb.oz`, or an extern in `qumirdb_runtime.cpp` with its
-counterpart in `browser_runtime.js`.
+A cast a one-argument function can express is not a row but a `cast` operator of
+`qumirdb.oz` (`(attrs (operator "cast"))`), which Qumir picks over its own
+conversion: boolean -> INTEGER / BIGINT / DOUBLE are `qdb_bool_to_i32/i64/f64`
+(1 or 0; Qumir's own cast would sign-extend the i1 to -1), and VARCHAR -> DATE is
+`qdb_sql_date`. The rows cover what an operator cannot: integer -> VARCHAR needs the
+kernel arena, a DECIMAL conversion needs the scale of the types, boolean -> VARCHAR
+hits a resolver limitation (an explicit `cast` to `StringView` fails while the generic
+`nullable_from_value [T]` is a candidate), and VARCHAR -> DATE loses its target when
+the planner erases `DATE` to `i32`.
+
+Adding a cast is therefore first an operator in `qumirdb.oz`, and a row (source kind,
+target kind, builder) only when the operator cannot express it, with its function in
+`qumirdb.oz` or an extern in `qumirdb_runtime.cpp` with its counterpart in
+`browser_runtime.js`.
 
 ## Kernel placeholders
 
