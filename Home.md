@@ -4,6 +4,7 @@ Welcome to the qumirdb wiki!
 
 - [Settings reference](Settings-reference) — the ini config: sources and their order, every section and key with its type, default and meaning.
 - [SQL query regression tests](SQL-regression-tests) — suite manifests, table fixtures, statistics, plans, results, and canonization.
+- [TPC-H decimal data (SF1, SF10)](TPC-H-decimal-data) — the `DECIMAL(15,2)` Parquet variant under `~/Projects/tpch/decimal`, how it was made, and the DuckDB references for it.
 - [New decorrelation pipeline (in development)](Decorrelation-pipeline) — the new builder in `qdb/plan/build/`, dependent joins and outer references, `--optimizer:decorrelation=new`, status and next steps.
 
 ## Implementation and operations
