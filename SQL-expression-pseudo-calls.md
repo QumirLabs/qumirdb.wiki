@@ -58,7 +58,7 @@ candidate and misleads.
 
 | Rule | Expansion |
 |---|---|
-| integer -> VARCHAR | `qdb_string_from_i64(__arena__, cast(x, i64))`: the digits go to the scratch arena like the bytes of `||`. |
+| integer -> VARCHAR | `qdb_string_from_i64(__arena__, cast(x, i64))` for a signed width, `qdb_string_from_u64(__arena__, cast(x, u64))` for an unsigned one (a u64 above 2^63-1 has no i64); both write the digits to the scratch arena like the bytes of `||`. |
 | boolean -> VARCHAR | `qdb_string_from_bool(x)`: `true` / `false`. |
 | boolean -> integer, double | `if(x, 1, 0)` cast to the target; Qumir's own cast would sign-extend the i1 to -1. |
 | VARCHAR -> DATE | `cast(qdb_sql_date(x), i32)`: keeps the `qumirdb.oz` parser once the planner has erased `DATE` to `i32`. |
