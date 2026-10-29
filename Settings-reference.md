@@ -83,7 +83,7 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `cascade_global` | `true\|false` | `false` | Parallelize global aggregates as partial, gather, combine. |
+| `cascade_global` | `auto\|true\|false` | `auto` | Parallelize global aggregates as partial, gather, combine: `auto` cascades when the estimated input reaches `partial_min_input_rows` and gathers below it or without an estimate; `true` and `false` force one shape. |
 | `partial` | `true\|false` | `true` | Insert a partition-local partial aggregate before a repartition unless statistics predict too little reduction. |
 | `partial_min_input_rows` | `int, min 0` | `1048576` | Estimated input rows from which a partial aggregate is considered. |
 | `partial_min_reduction_factor` | `int, min 1` | `8` | Row reduction a partial aggregate must reach, estimated by the planner, and observed by each lane at run time. |

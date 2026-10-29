@@ -248,8 +248,10 @@ and lists the accepted ones. gtest flags pass through.
 
 `ctest` passes the CMake variable `QDB_JIT_CACHE_DIR` to `test_reg` as
 `--jit:cache_dir=`. Configuring with `-DQDB_TEST_REG_VARIANTS=ON` adds the ctest entry
-`test_reg_legacy_join`, the whole suite with `--join:table=legacy`, and
-`test_reg_row_aggregate`, the whole suite with `--aggregate:table=row`. A full pass
+`test_reg_legacy_join`, the whole suite with `--join:table=legacy`,
+`test_reg_row_aggregate`, the whole suite with `--aggregate:table=row`, and
+`test_reg_cascade_global`, the whole suite with `--aggregate:cascade_global=true`
+(the fixtures are too small for `auto` to choose the cascade). A full pass
 costs as much as `test_reg_0..3` together, so they are off by default and CI does not
 run them.
 
