@@ -81,3 +81,45 @@ statistics, at least 1,048,576 input rows, and at least an 8x predicted reductio
 chooses the separate global partial/gather/combine path: `cascade_global = auto`
 (the default) takes it over more than one input lane when the estimated input rows
 reach `partial_min_input_rows`, `true` and `false` force it on or off.
+
+### Bound sweep for the global cascade (2026-10-29)
+
+Where the global cascade starts to pay off on a warm JIT cache. One Parquet
+file of 16,777,216 rows in 128 row groups, written by DuckDB v1.5.6:
+
+```sql
+COPY (SELECT (random()*1e9)::BIGINT AS i, random() AS f, random() AS u,
+             md5(random()::VARCHAR)[1:16] AS s FROM range(16777216))
+TO 'sweep.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 131072);
+```
+
+`WHERE u < X/16777216` leaves X rows for the aggregate, so both arms scan the
+same data and differ only in the fold: `--aggregate:cascade_global=false`
+(gather into one task) against `true` (partial, gather, combine). Build
+`2bb97852` of PR #390, default scheduler (18 workers) and scan split, one JIT
+cache per arm, one warm-up run per cell, then seven timed rounds with the arms
+alternated; the cells are **medians** of processing time in ms (`--timing`,
+compilation excluded). Rows were identical between the arms except the last
+digits of the `avg(f)` double, which vary from run to run within one arm too.
+
+| X rows | `count(*)` false / true | `sum(i), avg(f), min(f), max(i)` false / true | `min(s), max(s)` false / true |
+|---|---|---|---|
+| 65,536 | 18.3 / 11.3 | 27.7 / 25.1 | 35.5 / 32.5 |
+| 131,072 | 22.1 / 11.3 | 31.7 / 24.8 | 41.9 / 33.3 |
+| 262,144 | 24.6 / 12.0 | 36.3 / 26.4 | 44.2 / 33.2 |
+| 524,288 | 15.5 / 11.4 | 25.7 / 25.7 | 35.6 / 33.6 |
+| 786,432 | 16.4 / 11.6 | 26.3 / 24.8 | 34.5 / 33.5 |
+| 1,048,576 | 17.1 / 11.4 | 26.8 / 25.1 | 34.3 / 33.7 |
+| 1,572,864 | 19.5 / 11.9 | 29.4 / 24.9 | 38.6 / 33.7 |
+| 2,097,152 | 21.5 / 11.8 | 31.6 / 24.9 | 42.8 / 33.8 |
+| 4,194,304 | 31.9 / 12.3 | 45.4 / 26.2 | 64.9 / 35.8 |
+
+Reading: the cascade is never slower; below 1 Mi rows it saves 0–12 ms and the
+saving is about the same for the cheap `count(*)` and the string fold, so the
+serial tail of the single gather task (consuming the gathered batches after the
+lanes finish) dominates over the per-row fold cost. Above 2 Mi rows the saving
+grows with the input. The gather arm is slower at 128 Ki–256 Ki rows than at
+512 Ki in all three shapes; this was not investigated. A cold cache compiles the
+partial and combine programs (about +0.13 s of LLVM time on ClickBench q2 and
+TPC-H SF10 Q6), more than any warm saving below several Mi rows, which is why
+`auto` keeps the 1 Mi bound shared with the grouped partial aggregate.
