@@ -32,11 +32,19 @@ The source resolves column names and types once for each lookup task. Each task
 gets a read-only physical row reader. The readers share the `FileReader` that
 the source has already opened. QDB does not open the file again.
 
-For supported flat primitive and string columns, the reader first tries the
-page path. This path reads only pages that contain requested rows. Some column
-types and page layouts cannot use this path. In that case, the reader loads the
-affected row groups and then selects the rows. Both paths keep column order and
-duplicate column names.
+For supported flat primitive, string and DECIMAL columns, the reader first
+tries the page path. This path reads only pages that contain requested rows.
+Some column types and page layouts cannot use this path. In that case, the
+reader loads the affected row groups and then selects the rows. Both paths keep
+column order and duplicate column names.
+
+A DECIMAL column is read as the unscaled integer that Parquet stores: `INT32`,
+`INT64`, or big-endian two's complement bytes in a `FIXED_LEN_BYTE_ARRAY` (any
+length up to 16) or `BYTE_ARRAY`. The reader widens it to the 16-byte
+`Decimal128` of the column type; the scale comes from the schema, so no value
+is rescaled. The regression suite `decimal_late_lookup` covers `FLBA(4)`,
+`FLBA(7)`, `FLBA(8)` and `FLBA(16)`; the unit test
+`test_parquet_row_reader` also covers the integer storages.
 
 If the page path starts, only `Invalid` and `NotImplemented` can cause a move
 to the row-group path. An I/O error or a memory error stops the query.
