@@ -61,6 +61,7 @@ cast only when the kernel is compiled, and with a misleading message
 | Rule | Expansion |
 |---|---|
 | integer -> VARCHAR | `qdb_string_from_i64(__arena__, cast(x, i64))` for a signed width, `qdb_string_from_u64(__arena__, cast(x, u64))` for an unsigned one (a u64 above 2^63-1 has no i64); both write the digits to the scratch arena like the bytes of `||`. |
+| DATE -> VARCHAR | `qdb_string_from_date(__arena__, cast(x, DATE))`: the ISO date `yyyy-mm-dd` of the day count (Hinnant's civil_from_days), in the arena. The row is chosen only where the query spells the DATE: `ExpandNullable` takes the operand type of a cast from an inner `CAST(... AS DATE)` (`NominalCastType`) before `FromQumirType` erases it to `i32`, so `CAST(CAST(d AS DATE) AS VARCHAR)` and `CAST(CAST('2020-01-05' AS DATE) AS VARCHAR)` format a date. A DATE column and a `DATE '...'` literal are plain `i32` to the planner ([#226](https://github.com/QumirLabs/qumirdb/issues/226)) and take the integer row: `CAST(dd AS VARCHAR)` prints the day number until the planner has a DATE type. |
 | VARCHAR -> DATE | `cast(qdb_sql_date(x), i32)`: keeps the `qumirdb.oz` parser once the planner has erased `DATE` to `i32`. |
 | integer -> DECIMAL | `qdb_decimal_from_i64(cast(x, i64), scale)` (decimal pass). |
 | double -> DECIMAL | `qdb_decimal_from_f64(x, scale)`: rounds to the target scale (decimal pass). |
@@ -76,9 +77,9 @@ conversion: boolean -> INTEGER / BIGINT / DOUBLE are `qdb_bool_to_i32/i64/f64`
 planner spells VARCHAR as Qumir's `string`, which no operator produces, so
 `ExpandNullable` writes the target of a cast to VARCHAR as `StringView` (`CastTargetQ`)
 and expands such a cast even when nothing in the expression is nullable. The rows cover
-what an operator cannot: integer -> VARCHAR needs the kernel arena, a DECIMAL conversion
-needs the scale of the types, and VARCHAR -> DATE loses its target when the planner
-erases `DATE` to `i32`.
+what an operator cannot: integer -> VARCHAR and DATE -> VARCHAR need the kernel arena, a
+DECIMAL conversion needs the scale of the types, and VARCHAR -> DATE loses its target
+when the planner erases `DATE` to `i32`.
 
 Adding a cast is therefore first an operator in `qumirdb.oz`, and a row (source kind,
 target kind, builder) only when the operator cannot express it, with its function in
