@@ -111,6 +111,7 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 |---|---|---|---|
 | `cbo` | `true\|false` | `true` | Reorder joins by cost. |
 | `dump_passes` | `true\|false` | `false` | Dump the plan to stderr after each optimizer pass. |
+| `decorrelation` | `legacy\|new` | `legacy` | How SQL subqueries are decorrelated: `legacy` rewrites them while building the plan; `new` attaches them with dependent joins (such plans are explain-only for now; see [Decorrelation-pipeline](Decorrelation-pipeline)). |
 
 ### [jit]
 

@@ -4,7 +4,7 @@ Welcome to the qumirdb wiki!
 
 - [Settings reference](Settings-reference) — the ini config: sources and their order, every section and key with its type, default and meaning.
 - [SQL query regression tests](SQL-regression-tests) — suite manifests, table fixtures, statistics, plans, results, and canonization.
-- [New decorrelation pipeline (in development)](Decorrelation-pipeline) — the new builder in `qdb/plan/build/`, dependent joins and outer references, `qdb --decorrelation`, status and next steps.
+- [New decorrelation pipeline (in development)](Decorrelation-pipeline) — the new builder in `qdb/plan/build/`, dependent joins and outer references, `--optimizer:decorrelation=new`, status and next steps.
 
 ## Implementation and operations
 

@@ -32,9 +32,9 @@ until the new one replaces it.
 
 ```sh
 # current pipeline (the default; the same as without the option)
-qdb --sql --data <dir> --decorrelation legacy -i q.sql
+qdb --sql --data <dir> --optimizer:decorrelation=legacy -i q.sql
 # new builder; --explain-mode text|sexpr|both works as usual
-qdb --sql --data <dir> --decorrelation new --explain-mode text -i q.sql
+qdb --sql --data <dir> --optimizer:decorrelation=new --explain-mode text -i q.sql
 ```
 
 - **A plan with a dependent join** stops before the optimizer passes. `EXPLAIN`
