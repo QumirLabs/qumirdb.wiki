@@ -42,7 +42,7 @@ A DECIMAL column is read as the unscaled integer that Parquet stores: `INT32`,
 `INT64`, or big-endian two's complement bytes in a `FIXED_LEN_BYTE_ARRAY` (any
 length up to 16) or `BYTE_ARRAY`. The reader widens it to the 16-byte
 `Decimal128` of the column type; the scale comes from the schema, so no value
-is rescaled. The regression suite `decimal_late_lookup` covers `FLBA(4)`,
+is rescaled. The regression suite `decimal_parquet` covers `FLBA(4)`,
 `FLBA(7)`, `FLBA(8)` and `FLBA(16)`; the unit test
 `test_parquet_row_reader` also covers the integer storages.
 
