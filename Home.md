@@ -6,6 +6,7 @@ Welcome to the qumirdb wiki!
 - [SQL query regression tests](SQL-regression-tests) — suite manifests, table fixtures, statistics, plans, results, and canonization.
 - [TPC-H decimal data (SF1, SF10)](TPC-H-decimal-data) — the `DECIMAL(15,2)` Parquet variant under `~/Projects/tpch/decimal`, how it was made, and the DuckDB references for it.
 - [New decorrelation pipeline (in development)](Decorrelation-pipeline) — the new builder in `qdb/plan/build/`, dependent joins and outer references, `--optimizer:decorrelation=new`, status and next steps.
+- [Float32 engine plan](Float32-engine-plan) — FLOAT as a 4-byte `f32` through the engine: SQL rules now and after, and six PR stages.
 
 ## Implementation and operations
 
