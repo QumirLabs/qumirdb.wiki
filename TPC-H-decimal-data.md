@@ -80,3 +80,79 @@ decimal data: `sum` of a `DECIMAL(15,2)` expression is `DECIMAL(38,s)`
 `sum_charge` DECIMAL(38,6)), `avg` is `DOUBLE`, `count` is `BIGINT`, and
 projected columns keep `DECIMAL(15,2)`. Values therefore print with a fixed
 number of decimals (`37734107.00`), unlike the DOUBLE references.
+
+## QumirDB results (2026-10-30)
+
+qdb: origin/master 9d589683 (RelWithDebInfo), `MODE=sql`, `--format csv`, separate
+`--jit:cache_dir`, one warm-up pass, then the measured pass; exec time is the
+"Exec" column of `run_tpch.sh` (without planning, kernel build and LLVM).
+All 22 queries finish `OK` on SF1 and SF10 (both data types). Results and
+logs: `~/Projects/tpch/qdb-results-decimal-20261030/`.
+
+The reference in `duckdb-results-decimal/` uses the qgen parameters of `sql1/`,
+`sql10/`, the qdb runner uses `benchmark/tpch/params/sf<N>.sh`. They are equal
+at SF1 and differ at SF10 (q4, q8, q9, q11, q13, q16, q19, q22, ...). Values were
+therefore compared with DuckDB 1.5.6 running the qdb-rendered query files on the
+same decimal Parquet files (`duck1/`, `duck10/` in the results directory); the
+DuckDB times below are from the original reference logs.
+
+Comparison rule: exact text first; then numbers (relative error 1e-9) and dates
+(day number vs ISO date).
+
+| Status | Meaning | SF1 queries | SF10 queries |
+|---|---|---|---|
+| match | identical text | 1, 5, 6, 7, 9, 11, 12, 13, 16, 19, 21, 22 | 5, 6, 7, 9, 12, 13, 15, 16, 19, 21, 22 |
+| match* | identical after removing CSV quotes (#419) | 2, 15, 20 | 2, 20 |
+| match (other) | only a rounding or empty result | none | 1 (1 ulp in avg_disc), 11 (0 rows in both) |
+| dates / value equal | same values, other print format (#226, #405) | 3, 17, 18 | 3, 17, 18 |
+| differs | other values | 4, 8, 10, 14 | 4, 8, 10, 14 |
+
+Causes of the differing queries: q4 and q10 are #225 (month interval is 90 days;
+with `interval '90' day` DuckDB returns the qdb rows exactly), q8 and q14 are #405
+(DECIMAL / DECIMAL is an exact decimal quotient, DuckDB uses DOUBLE; q17 is the
+same with equal value). New issues from this run: #419 (CSV quoting),
+#420 (CSV header for empty results and unaliased expressions), #421 (q11 template
+threshold is not scaled).
+
+Per query (qdb times: DECIMAL data vs DOUBLE data in `~/Projects/tpch/pq{1,10}`;
+DuckDB: decimal data, one run, with process start):
+
+| Query | SF1 | SF10 | Cause / issue | qdb decimal SF1 / SF10, s | qdb DOUBLE SF1 / SF10, s | DuckDB decimal SF1 / SF10, s |
+|---|---|---|---|---|---|---|
+| q1 | match | match (avg_disc: 1 ulp in 1 cell at SF10) | avg(DECIMAL) is a double in both | 0.092 / 0.392 | 0.041 / 0.177 | 0.06 / 0.33 |
+| q2 | match* | match* | *CSV quoting, #419 | 0.031 / 0.133 | 0.020 / 0.089 | 0.05 / 0.10 |
+| q3 | dates | dates | o_orderdate prints as day number, #226 | 0.065 / 0.260 | 0.044 / 0.170 | 0.06 / 0.26 |
+| q4 | differs | differs | interval '3' month is 90 days, #225 (with 90 days DuckDB = qdb) | 0.026 / 0.114 | 0.027 / 0.113 | 0.05 / 0.16 |
+| q5 | match | match |  | 0.058 / 0.325 | 0.033 / 0.213 | 0.06 / 0.22 |
+| q6 | match | match |  | 0.056 / 0.228 | 0.016 / 0.087 | 0.03 / 0.12 |
+| q7 | match | match |  | 0.050 / 0.268 | 0.025 / 0.190 | 0.06 / 0.19 |
+| q8 | differs | differs | DECIMAL/DECIMAL gives scale 7, DuckDB DOUBLE: 0.0269652 vs 0.026965209..., #405 | 0.064 / 0.245 | 0.039 / 0.167 | 0.07 / 0.23 |
+| q9 | match | match |  | 0.098 / 0.546 | 0.056 / 0.332 | 0.09 / 0.36 |
+| q10 | differs* | differs* | interval '3' month, #225; plus CSV quoting, #419 | 0.068 / 0.437 | 0.043 / 0.322 | 0.10 / 0.43 |
+| q11 | match | match (0 rows) | SF10: fixed 0.0001 threshold returns no rows in both; empty output has no header, #420, #421 | 0.025 / 0.056 | 0.012 / 0.033 | 0.02 / 0.06 |
+| q12 | match | match |  | 0.043 / 0.155 | 0.043 / 0.156 | 0.04 / 0.14 |
+| q13 | match | match |  | 0.087 / 0.283 | 0.088 / 0.283 | 0.15 / 0.26 |
+| q14 | differs | differs | DECIMAL/DECIMAL, 16.5865 vs 16.58645338610973, #405 | 0.042 / 0.201 | 0.018 / 0.101 | 0.04 / 0.16 |
+| q15 | match* | match | *CSV quoting, #419 | 0.041 / 0.178 | 0.017 / 0.072 | 0.03 / 0.13 |
+| q16 | match | match |  | 0.035 / 0.121 | 0.035 / 0.115 | 0.04 / 0.09 |
+| q17 | value equal | value equal | sum/7.0 prints scale 6 (326681.612857 vs 326681.61285714287, rel 4e-13), #405 | 0.069 / 0.313 | 0.032 / 0.161 | 0.04 / 0.16 |
+| q18 | dates | dates | o_orderdate day number, #226; unaliased sum(l_quantity) is named col5, #420 | 0.080 / 0.359 | 0.043 / 0.217 | 0.06 / 0.24 |
+| q19 | match | match |  | 0.089 / 0.398 | 0.050 / 0.218 | 0.06 / 0.25 |
+| q20 | match* | match* | *CSV quoting, #419 | 0.044 / 0.191 | 0.029 / 0.130 | 0.04 / 0.16 |
+| q21 | match | match |  | 0.048 / 0.320 | 0.047 / 0.326 | 0.09 / 0.40 |
+| q22 | match | match |  | 0.021 / 0.082 | 0.019 / 0.067 | 0.03 / 0.16 |
+| total | | | | 1.235 / 5.609 | 0.777 / 3.738 | 1.27 / 4.61 |
+
+Decimal data is 1.5-1.6x slower than DOUBLE in total at both scales (the scan of
+money columns, #403); queries without money columns (q4, q12, q13, q16, q21) are
+equal.
+
+Reproduce:
+
+```sh
+cd ~/Projects/qdb-workspaces/issues-master   # any worktree with a built qdb
+MODE=sql QDB_ARGS="--jit:cache_dir=$PWD/build/jit-cache --format csv" \
+  OUT_DIR=build/results/tpch-decimal bash benchmark/tpch/run_tpch.sh ~/Projects/tpch/decimal 10
+# per query output: build/results/tpch-decimal/queries/Q<N>_sf10.stdout
+# DuckDB on the same SQL: duckdb -csv -init boot.sql < build/results/tpch-decimal/queries/q<N>_sf10.sql
+```
