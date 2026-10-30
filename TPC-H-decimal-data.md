@@ -7,13 +7,14 @@ affected.
 
 ## Layout
 
-Two variants of the same data exist; they differ only in the Parquet physical
-type of the `DECIMAL(15,2)` columns. Row order and values are identical
+Variants of the same data differ in the Parquet physical type of the
+`DECIMAL(15,2)` columns (and, for the DuckDB copy, in the file layout). Row order and values are identical
 (checked, see below).
 
 | Directory | Physical type of `DECIMAL(15,2)` | Writer | Size SF1 / SF10 | Use |
 |---|---|---|---|---|
-| `decimal/pq1`, `decimal/pq10` | `INT64` (DuckDB style for precision <= 18) | DuckDB 1.5.6 `COPY`, from the FLBA(7) files | 217 MB / 2.2 GB | default decimal data, runner base directory |
+| `decimal/pq1`, `decimal/pq10` | `INT64` (precision <= 18) | `double2decimal` (Arrow C++) from the DOUBLE files | 247 MB / 2.5 GB | default decimal data, runner base directory; same layout as the DOUBLE files |
+| `decimal-int64-duckdb/pq1`, `.../pq10` | `INT64` | DuckDB 1.5.6 `COPY`, from the FLBA(7) files | 217 MB / 2.2 GB | first INT64 set (2026-10-30), kept for reference; `OPTIONAL` columns, other row groups, not comparable with DOUBLE |
 | `decimal-flba7/pq1`, `decimal-flba7/pq10` | `FIXED_LEN_BYTE_ARRAY(7)` | `tbl2parquet --decimal` (Arrow C++) | 245 MB / 2.5 GB | tests of the FLBA decimal reader |
 | `pq1_decimal`, `pq10_decimal` (symlinks) | as `decimal-flba7` | | | old names (2026-05-30); they point to the FLBA(7) data, as before |
 | `pq1`, `pq10`, `pq100` | `DOUBLE` | | | DOUBLE variant, unchanged |
@@ -21,7 +22,8 @@ type of the `DECIMAL(15,2)` columns. Row order and values are identical
 ```
 ~/Projects/tpch/
   pq1/ pq10/ pq100/           DOUBLE variant (unchanged)
-  decimal/pq1, pq10           DECIMAL(15,2) as INT64
+  decimal/pq1, pq10           DECIMAL(15,2) as INT64 (double2decimal, layout of pq1/pq10)
+  decimal-int64-duckdb/       DECIMAL(15,2) as INT64 (DuckDB COPY, superseded)
   decimal-flba7/pq1, pq10     DECIMAL(15,2) as FIXED_LEN_BYTE_ARRAY(7)
   pq1_decimal  -> decimal-flba7/pq1
   pq10_decimal -> decimal-flba7/pq10
@@ -48,36 +50,44 @@ Generated on 2026-05-30 with dbgen (`TPC-H V3.0.1/dbgen`) and
 afterwards. To regenerate, rebuild `tbl2parquet` first (`make` in its directory;
 the old binary links against `libparquet.2400`, which Homebrew no longer ships).
 
-The INT64 files in `decimal/` were created on 2026-10-30 from the FLBA(7) files,
-one table at a time (DuckDB 1.5.6):
+The INT64 files in `decimal/` were created on 2026-10-30 from the DOUBLE files
+`pq1/`, `pq10/` by `~/Projects/tpch/double2decimal/` (`make`, then
+`double2decimal in.parquet out.parquet` per file). It reads each row group,
+converts the nine money columns with `llround(v * 100)` to `Decimal128(15,2)`
+and writes them as `INT64` (`store_decimal_as_integer`); every other column,
+the row group boundaries, the per-column codec, `REQUIRED`, statistics, page
+index and the `stats` key-value JSON are kept. In the JSON, `min`, `max` and
+`histogram` of the money columns are rewritten to unscaled integers (value * 100);
+`ndv` and `null_count` are unchanged. The earlier DuckDB copy is in
+`decimal-int64-duckdb/`:
 
 ```sql
 SET preserve_insertion_order=true;
 COPY (SELECT * FROM read_parquet('decimal-flba7/pq10/lineitem.parquet'))
-  TO 'decimal/pq10/lineitem.parquet' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 1048576);
+  TO 'decimal-int64-duckdb/pq10/lineitem.parquet' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 1048576);
 ```
 
-Schema (both variants): keys `INT32`, dates `INT32`/`DATE`, strings
+Schema (all variants): keys `INT32`, dates `INT32`/`DATE`, strings
 `BYTE_ARRAY`, and the nine money columns with converted type `DECIMAL`,
 precision 15, scale 2: `c_acctbal`, `s_acctbal`, `p_retailprice`,
 `ps_supplycost`, `o_totalprice`, `l_quantity`, `l_extendedprice`, `l_discount`,
 `l_tax`. Column statistics (min/max) are present in both.
 
-| Property | `decimal-flba7` (Arrow) | `decimal` (DuckDB) |
-|---|---|---|
-| `created_by` | `parquet-cpp-arrow version 24.0.0` | `DuckDB version v1.5.6 (build 069cc9f9b5)` |
-| money column physical type | `FIXED_LEN_BYTE_ARRAY(7)` | `INT64` |
-| compression | ZSTD | ZSTD |
-| column repetition | `REQUIRED` | `OPTIONAL` (DuckDB always writes optional columns) |
-| `INT32` keys | no converted type | converted type `INT_32` |
-| row groups | irregular (Arrow writer, up to 1 048 576 rows) | `ROW_GROUP_SIZE 1048576` |
-| lineitem row groups, SF1 / SF10 | 11 / 59 | 6 / 58 |
-| orders row groups, SF1 / SF10 | 3 / 27 | 2 / 15 |
+| Property | `decimal-flba7` (Arrow) | `decimal` (double2decimal) | `decimal-int64-duckdb` (DuckDB) |
+|---|---|---|---|
+| `created_by` | `parquet-cpp-arrow version 24.0.0` | Arrow C++ 26.0.0 | `DuckDB version v1.5.6 (build 069cc9f9b5)` |
+| money column physical type | `FIXED_LEN_BYTE_ARRAY(7)` | `INT64` | `INT64` |
+| compression | ZSTD | ZSTD | ZSTD |
+| column repetition | `REQUIRED` | `REQUIRED` | `OPTIONAL` (DuckDB always writes optional columns) |
+| `INT32` keys | no converted type | no converted type | converted type `INT_32` |
+| row groups | irregular (Arrow writer, up to 1 048 576 rows) | as the DOUBLE files | `ROW_GROUP_SIZE 1048576` |
+| lineitem row groups, SF1 / SF10 | 11 / 59 | 11 / 59 | 6 / 58 |
+| orders row groups, SF1 / SF10 | 3 / 27 | 3 / 27 | 2 / 15 |
 
 Row counts of all 8 tables are equal to the FLBA(7) files and to the DOUBLE
 variant. For every table at both scales a hash of the row number together with
 all column values (decimals as text) is equal between `decimal-flba7` and
-`decimal`, so values and row order are identical. `sum(l_extendedprice)` is
+`decimal-int64-duckdb`, so values and row order are identical. `sum(l_extendedprice)` is
 229577310901.20 at SF1 (DOUBLE rounds to the same) and 2293813156773.36 at SF10
 (the DOUBLE sum rounds to .37: accumulated floating-point error over 60M rows,
 not a data difference). A `DECIMAL(38,2)` / `FIXED_LEN_BYTE_ARRAY(16)` variant
@@ -188,3 +198,10 @@ MODE=sql QDB_ARGS="--jit:cache_dir=$PWD/build/jit-cache --format csv" \
 # per query output: build/results/tpch-decimal/queries/Q<N>_sf10.stdout
 # DuckDB on the same SQL: duckdb -csv -init boot.sql < build/results/tpch-decimal/queries/q<N>_sf10.sql
 ```
+
+For `decimal/` (double2decimal): row groups, their row counts, codecs and
+`REQUIRED` equal the DOUBLE files; non-money columns have the same hash as the
+DOUBLE files; money columns equal `decimal-flba7` (hash of the values as text and
+per-column sums); `l_extendedprice > 104900.00` reads 1 of 11 row groups of
+lineitem SF1, as on the other variants, and row estimates from the `stats` JSON
+match `decimal-flba7`.
