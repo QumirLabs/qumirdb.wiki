@@ -68,6 +68,18 @@ ownership, and typed reducer operations. Fixed-width, f64, string, nullable,
 and supported BinInt/decimal values use their concrete representations;
 reducers can read different argument columns.
 
+A key struct (`AggKey_*`, shared with the join key descriptor in
+`join_key.cpp`) follows the C ABI, which is the layout qumir's type table and
+LLVM share: each field is aligned to its size, `BinInt` (`struct (V i128)`) and
+`i128` to 16, and the struct is as aligned as its widest field. So a nullable
+decimal key is `valid_0` at 0, `key_0` at 16, 32 bytes; `(i32, decimal)` is
+also 32 bytes with the decimal at 16. The host offsets and `key.Size` drive the
+`Keys`/`GroupKeys` strides, the row layout's `KeyStride` and the join probe
+scratch, so they must not deviate from the kernel's view
+([#163](https://github.com/QumirLabs/qumirdb/issues/163) was a host layout of
+`{16, 8}` for `BinInt`, fixed in
+[#407](https://github.com/QumirLabs/qumirdb/pull/407)).
+
 The former fixed-i64-only, no-string, no-NULL limitations are obsolete. The old
 field-by-field notes are preserved as historical material in
 [the migration archive](Architecture-implementation-archive).
