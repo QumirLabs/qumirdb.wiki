@@ -80,18 +80,36 @@ return an error.
 
 ## Float widths
 
-| Source | Engine type | Rule |
-|---|---|---|
-| Parquet DOUBLE | `f64` | 8-byte column buffer, the only float width the operators compute with |
-| Parquet FLOAT | `f32` at the scan only | The scan kernel reads the 4-byte buffer as `f32`; a projection inserted at plan build (`WidenStorageFloats`, `qdb/plan/build.cpp`) casts every `f32` column to `f64`, so filters, aggregates, joins and the text sink see `f64` |
+The engine computes with one float width, `f64`. Parquet FLOAT (32-bit) is a
+storage width only: `WidenFloatColumns` in
+[source.cpp](https://github.com/resetius/qumirdb/blob/master/qdb/io/parquet/source.cpp)
+casts every FLOAT column to `f64` (Arrow `Cast`) when it turns an Arrow batch
+into a row set. Scans and late lookups share this step, so the source schema
+says `f64` and every plan, SQL or `--sexpr`, sees an ordinary direct `f64`
+column: row-group pruning (FLOAT statistics are read as doubles) and late
+materialization work as for DOUBLE. Widening is exact; NaN, ±inf, −0 and
+denormals keep their values. The browser runtime also maps FLOAT to `f64`
+(`browser_parquet.js`).
 
-Width helpers (`ColumnFixedWidth`, sort and shuffle widths, instrumentation,
-`EstimateTypeWidth`) and the text sink take the float width from
-`TFloatType::BitWidth()`, so an `f32` column materialized between the scan and
-the widening projection keeps its 4-byte layout. Row-group statistics of FLOAT
-columns are stored as doubles, like DOUBLE statistics.
+| SQL on a FLOAT column `f` | QumirDB | DuckDB 1.5.6 | PostgreSQL 18 (`real`) |
+|---|---|---|---|
+| `f = 0.1`, `f <= 0.1`, `f IN (0.1)` | `0.1` is `f64`; the row holding `0.1::FLOAT` does not match, `f > 0.1` matches it | `0.1` is DECIMAL(2,1), cast to FLOAT: the row matches | `0.1` is numeric, compared as double: no match |
+| `f = 16777217` | no match for the row holding 16777216 | INTEGER cast to FLOAT: matches | no match |
+| `f = 1e-1`, `f = 0.1::DOUBLE` | no match | DOUBLE comparison: no match | no match |
+| `f + g` on two FLOAT columns | `f64` (16777216 + 3 = 16777219) | FLOAT (16777220) | `real` |
+| printed value | widened double (`0.10000000149011612`) | float precision (`0.1`) | float precision (`0.1`) |
 
-Known differences from DuckDB until `f32` becomes a first-class engine type:
-DuckDB keeps FLOAT arithmetic in single precision (`f + g` on two FLOAT columns
-rounds to float) and prints FLOAT values with float precision (`0.1`), while
-QumirDB computes in `f64` and prints the widened value (`0.10000000149011612`).
+- QumirDB compares like PostgreSQL. The regtest case
+  `parquet_float/literal_compare` records this behaviour.
+- Following DuckDB needs a FLOAT type in the planner, because after the scan `f`
+  is a plain `f64`. Proposal: a logical FLOAT type (a named type over `f64`, like
+  DECIMAL over `i128`) in the source schema. Typing rounds an integer or exact
+  decimal operand of a FLOAT comparison through `f32`
+  (`(cast (cast x f32) f64)`, folded for literals). This is exact because
+  widening is exact and monotonic. FLOAT arithmetic rounds its result to `f32`
+  in the same way.
+- That also needs DECIMAL literals: QumirDB types `0.1` as `f64`, so it cannot
+  tell `0.1` (FLOAT comparison in DuckDB) from `1e-1` (DOUBLE comparison).
+- Qumir has `f32` since [#410](https://github.com/resetius/qumirdb/pull/410).
+  Keeping 4-byte columns through the kernels (a first-class `f32`) is future
+  work of [#218](https://github.com/resetius/qumirdb/issues/218).
