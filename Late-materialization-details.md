@@ -1,6 +1,6 @@
 # Late materialization settings and lookup
 
-Implementation reference checked against [`f5e786f`](https://github.com/resetius/qumirdb/commit/f5e786f35ed95cdaa452eeaf31da5bca18071771). Fundamental explanations remain in [docs/arch](https://github.com/resetius/qumirdb/tree/master/docs/arch).
+Implementation reference checked against [`f5e786f`](https://github.com/resetius/qumirdb/commit/f5e786f35ed95cdaa452eeaf31da5bca18071771); the planner rule against [`5c5a48e8`](https://github.com/QumirLabs/qumirdb/commit/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe). Fundamental explanations remain in [docs/arch](https://github.com/resetius/qumirdb/tree/master/docs/arch).
 
 ## Row Locator
 
@@ -12,13 +12,36 @@ this name. A SQL query cannot use it as an output name.
 
 ## Planner Rule
 
-The rule is on by default. It changes a plan only when all these checks pass:
+How `ApplyLateMaterialization`
+([late_materialization.cpp](https://github.com/QumirLabs/qumirdb/blob/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe/qdb/plan/passes/late_materialization.cpp),
+master `5c5a48e8`) treats each plan shape. The pass runs on the main plan and on
+every CTE materialization after CTE demands are known. Terms:
 
-- The plan has one Parquet source.
-- Between the source and the limit, filters keep the same row identity.
-- The final output has direct source columns, with no computed expressions.
-- The plan has a known positive limit. The default maximum is 100 rows.
-- The eager scan estimate is at least two times the late estimate.
+- *Row chain*: filters only, down to one Parquet source (`MatchRowChain`); the
+  columns the filters read are the *early columns*.
+- *Direct columns*: the output projection lists plain identifiers of physical
+  source columns, one output per projection, no alias lists, not `__row_id__`
+  (`DirectOutputColumns`). Sort keys must be direct columns of the ordering
+  projection too; they join the early columns.
+- *Eager scan*: the source reads every output column. *Narrow scan + lookup*: the
+  chain reads the early columns and the row locator, and a lookup task fetches the
+  output columns for the at most `n` surviving rows.
+- Settings (`[late_materialization]`): `enabled` (true), `max_rows` (100),
+  `min_savings` (2.0; must be finite and at least 1). The cost estimate comes
+  from `EstimateLookup` (below); the rewrite is taken when
+  `(NarrowBytes + LookupBytes) * min_savings <= EagerBytes`.
+
+| Plan shape | Eager scan | Narrow scan + lookup | Rule (`--verbose` reason) |
+|---|---|---|---|
+| `SELECT cols FROM t WHERE ... LIMIT n`: `Project(Limit(filters(source)))` | `n > max_rows`, or the savings are below `min_savings` | `n <= max_rows` and the savings reach `min_savings` | `output limit exceeds threshold`, `estimated byte savings are below threshold`; without the outer `Project` (`PushDownLimits` emits it) there is no output mapping and the shape is not considered |
+| `SELECT cols FROM t WHERE ... ORDER BY k LIMIT n`: `[Project](TopSort(Project(filters(source))))`, `Limit(Sort(Project(...)))`, or `Limit(TopSort(...))` under `LIMIT n OFFSET m` | as above; also when a sort key is not a direct output column | as above, with `k` read early | `top-sort key is not a direct output column` |
+| computed outputs (`a + 1`, `f(x)`, `*`-expansions with alias lists) | always | never | `final projection is not a direct source-column projection` |
+| no `LIMIT`, or `LIMIT 0` | always | never | not a candidate; no reason is printed |
+| a join, aggregate, `DISTINCT`, window or second source between the source and the limit | always | never | `plan is not a single-source row-preserving chain` |
+| a source without row lookup (not an `IRowLookupSource`), or a file with a physical `__row_id__` column | always | never | `source has no row lookup capability`, `source contains a physical __row_id__ column` |
+| a source that cannot estimate bytes | always | never | `source cannot estimate late-materialization bytes` |
+| `enabled = false`, or `min_savings < 1` | always | never | `disabled`, `invalid minimum savings factor` |
+| browser plans | always | never | `plan_export` turns the rule off; the browser runtime has no lookup task |
 
 The cost model adds the narrow scan bytes and the lookup bytes. It gets
 compressed and uncompressed sizes from Parquet metadata. It uses 1 MiB as an
