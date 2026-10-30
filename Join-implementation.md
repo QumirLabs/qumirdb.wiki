@@ -1,6 +1,6 @@
 # Join implementation
 
-Implementation reference checked against [`f5e786f`](https://github.com/resetius/qumirdb/commit/f5e786f35ed95cdaa452eeaf31da5bca18071771). Fundamental explanations remain in [docs/arch](https://github.com/resetius/qumirdb/tree/master/docs/arch).
+Implementation reference checked against [`f5e786f`](https://github.com/resetius/qumirdb/commit/f5e786f35ed95cdaa452eeaf31da5bca18071771); the join table and build-side rules against [`5c5a48e8`](https://github.com/QumirLabs/qumirdb/commit/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe). Fundamental explanations remain in [docs/arch](https://github.com/resetius/qumirdb/tree/master/docs/arch).
 
 ## Generated entrypoints
 
@@ -33,17 +33,84 @@ String keys own their persistent bytes through the common arena lifecycle.
 
 ## Scheduling and support
 
-`EJoinStreamMode` records symmetric, left-against-right, or right-against-left
-streaming. Estimates can select build-first inner execution at the current
-10:1 asymmetry threshold. Outer joins retain both sides and finalize unmatched
-rows; residual rejection does not mark a row matched.
-
 Runtime kernels accept Inner, Left, Right, Full, LeftSemi, and LeftAnti.
-RightSemi/RightAnti enum values are not directly accepted by `CompileJoin`.
-String and nullable keys and outer residuals are supported; the old exclusions
-are obsolete. Join lifecycle and dispatch signatures from earlier revisions
-are retained only as historical notes in
+RightSemi/RightAnti enum values are not directly accepted by `CompileJoin`;
+`LeftMark` exists in the plan enum, but plans do not produce it and lowering
+rejects it ("left_mark join is not supported by execution yet"). String and
+nullable keys and outer residuals are supported; the old exclusions are
+obsolete. Join lifecycle and dispatch signatures from earlier revisions are
+retained only as historical notes in
 [the migration archive](Architecture-implementation-archive).
+
+### Which join takes which table and stream mode
+
+How `ChooseJoinBuildSide` and `RowJoinTableServes`
+([planner_helpers.cpp](https://github.com/QumirLabs/qumirdb/blob/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe/qdb/exec/planner_helpers.cpp),
+called from `LowerJoin` in
+[plan_lowerer.cpp](https://github.com/QumirLabs/qumirdb/blob/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe/qdb/scheduler/plan_lowerer.cpp),
+master `5c5a48e8`) expand each join. Terms:
+
+- *Equi-join*: `join.Keys()` is not empty. *Residual*: `join.Filter()`, a condition
+  checked per pair after the key match.
+- *Build side* (`EJoinBuildSide`): `Left` or `Right` stores that input in the hash
+  table first and streams the other input against it (`EJoinStreamMode::StreamRightAgainstLeft`
+  / `StreamLeftAgainstRight`). `Auto` is the *symmetric mode*: both inputs are inserted
+  and probed as their batches arrive; when one input ends, the other is streamed
+  against it (`Symmetric` until then).
+- *Row table* (`[join] table = row`, the default): the arena of build rows behind a
+  salted pointer table ([join_rows.oz](https://github.com/QumirLabs/qumirdb/blob/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe/qdb/kernel/join/join_rows.oz)),
+  `TRowJoinProcessor`; it has no adaptive mode, so it needs a fixed build side and runs no
+  residual. *Symmetric table* (`[join] table = legacy`): the Robin Hood table with per-key
+  row-id buckets, `TInnerJoinProcessor`; it serves every mode.
+- `L`, `R`: the optimizer's row estimates (`Stats_->RowCount`) of the left and right
+  input. *Smaller*: fewer estimated rows. `JoinAsymmetryRatio = 10`
+  ([join_exec.h](https://github.com/QumirLabs/qumirdb/blob/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe/qdb/exec/join_exec.h)):
+  "10x smaller" below means `rows(build) * 10 <= rows(other)`.
+- *Runtime filter*: with `[join] runtime_filters = true` (the default) the optimizer may
+  attach a Bloom filter published by one input of the join
+  ([runtime_filters.cpp](https://github.com/QumirLabs/qumirdb/blob/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe/qdb/plan/passes/runtime_filters.cpp));
+  that input becomes the build side, before any estimate rule. The selection rule
+  is below the table.
+
+| SQL | Symmetric table, symmetric mode | Symmetric table, fixed build side | Row table (fixed build side) | Rule |
+|---|---|---|---|---|
+| `a JOIN b ON a.k = b.k` (inner equi-join, no residual) | an input without an estimate (or estimated empty); with `legacy`, also when neither input is 10x smaller | `legacy` and one input 10x smaller: build it; `legacy` and a runtime filter: build its side | both inputs estimated: build the smaller (tie: right); a runtime filter: build its side | margin 1 with the row table, `JoinAsymmetryRatio` with `legacy` |
+| `a JOIN b ON a.k = b.k AND a.x < b.y` (inner with residual) | no estimates, or neither input 10x smaller | one input 10x smaller, or a runtime filter | never | the row table runs no residual; a fixed side on the symmetric path makes the probe input wait, so it is taken only at `JoinAsymmetryRatio` |
+| `a LEFT JOIN b ON a.k = b.k` | no estimates | `L <= R`: build left (preserved), mark the rows the right stream matches, emit the unmarked ones at its end; a residual or a runtime filter: build left | `R < L`: build right (null-supplying), pad each unmatched left row at once | outer joins build the smaller input at any ratio; the preserved side wins a tie |
+| `a RIGHT JOIN b ON a.k = b.k` | no estimates | `R <= L`, a residual or a runtime filter: build right (preserved) | `L < R`: build left (null-supplying) | mirror of LEFT |
+| `a FULL JOIN b ON a.k = b.k` | always | never | never | FULL preserves both inputs, so neither can be dropped while streaming |
+| `WHERE EXISTS (SELECT ... WHERE b.k = a.k)`, `a.k IN (SELECT b.k ...)` (LeftSemi); `NOT EXISTS` (LeftAnti) | neither input 10x smaller: the left rows and the distinct right keys are stored | right 10x smaller, or a runtime filter: build the key-only right table; a residual: build left | left 10x smaller: build left, mark matched rows, emit the marked (SEMI) or unmarked (ANTI) ones at the end | margin `JoinAsymmetryRatio`; the right (key) side wins a tie |
+| `a CROSS JOIN b`, `a JOIN b ON a.x < b.y` (no equi keys) | — | — | — | `LowerCrossJoin`: a nested loop; the right input is gathered to one lane and broadcast to every left lane (RIGHT/FULL gather the left input to one lane too); an inner residual is a filter after the product, other types check it in the kernel |
+
+Notes:
+
+- `plan_export` forces `legacy`: the browser runtime drives only the symmetric
+  protocol ([#297](https://github.com/QumirLabs/qumirdb/issues/297)).
+- With `legacy`, a null-supplying build side of an outer join (LEFT building right,
+  RIGHT building left) is demoted to symmetric mode by `StreamableBuildSide`
+  (`join_exec.cpp`); only the row table runs it.
+- Both inputs on one lane, one join partition and no runtime filter: one
+  `TBinaryBlockingTask` without hash shuffle; otherwise both inputs are
+  hash-shuffled to `JoinPartitions` lanes (see
+  [Scan parallelism](Scan-parallelism-details#scan-lanes-and-join-partitions)).
+- `--verbose` prints `join [hash build left|right, JIT stream probe]` or
+  `join [symmetric hash, JIT probe+insert]` for each join.
+- `[join] row_probe_hold_bytes` (16 MiB): probe bytes one row join task may hold
+  while its table is built; 0 disables the hold.
+
+Runtime filter selection (`ChooseRuntimeFilter`): only inner, LeftSemi without a
+residual, and LEFT outer joins (a LEFT join publishes from its left input only, a
+SEMI from its right input only); both inputs need a row estimate above zero. The
+*NDV path* admits a build input of at most 2,000,000 rows that is not larger than
+the probe input; the pass fraction is `min(1, NDV(build keys) / NDV(probe keys))`,
+doubled when an NDV is approximate; the benefit is `probe rows * (1 - pass) * 2`
+minus `build rows * 1`, minus `build rows * 2` more unless the probe is already
+10x larger, minus `0.75` per row at the consumer, plus the filter/project/aggregate
+work saved above it; the best placement with a positive benefit wins. The
+*filtered-build fallback* admits a build input that has a filter or row-group
+predicate below it when the probe has at least 1,000,000 rows and the build at most
+`0.6 * probe` rows. `[join] force_runtime_filters = true` bypasses the estimates
+(for measurements).
 
 ## Row join table
 
@@ -54,14 +121,11 @@ current hash-shuffle graph, with no change to the task graph.
 
 ### When it is used
 
-`UsesRowJoinTable` in
-[plan_lowerer.cpp](https://github.com/resetius/qumirdb/blob/779432a23f6d5ee2518c5f0ee85677851a628fb5/qdb/scheduler/plan_lowerer.cpp)
-selects it for an inner equi-join with no residual whose build side lowering
-fixed (the 10:1 asymmetry rule or a runtime filter). Outer, semi, anti and mark
-joins, residual predicates and joins with an adaptive build side stay on the
-symmetric table. `[join] table = legacy` (`TJoinSettings::Table`) selects the
-symmetric table for every join. The browser runtime drives only the symmetric
-protocol, so `plan_export` forces `Legacy`.
+The table above: an equi-join without a residual whose build side is fixed by
+estimates or a runtime filter, when the join type allows a row-only build side
+(inner; LEFT/RIGHT building the null-supplying input; SEMI/ANTI building the left
+input). `[join] table = legacy` (`TJoinSettings::Table`) selects the symmetric
+table for every join.
 
 ### Layout
 
