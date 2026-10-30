@@ -82,6 +82,41 @@ chooses the separate global partial/gather/combine path: `cascade_global = auto`
 (the default) takes it over more than one input lane when the estimated input rows
 reach `partial_min_input_rows`, `true` and `false` force it on or off.
 
+### Which aggregate takes which parallel plan
+
+The rules of `LowerAggregate` in `qdb/scheduler/plan_lowerer.cpp` (master after PR #390,
+commit `ed0cedc8`). `N` is the number of input lanes (scan splits under the threaded
+scheduler, carried through filters and projects; a grouped aggregate below yields its
+partition count). Row and NDV estimates are the optimizer's `Stats_` of the aggregate input.
+
+| Aggregate | Condition | Plan |
+|---|---|---|
+| Any, `N <= 1` (single scheduler, one scan split, single-lane input) | always | one aggregate task; `partial` and `cascade_global` do not apply |
+| Grouping sets (`ROLLUP`, `CUBE`, `GROUPING SETS`), `N > 1` | always, no setting | `partial[N] -> hash-shuffle by (__grouping_id__, keys) -> combine[P]`; with only the empty set, `partial[N] -> gather -> combine[1]` |
+| Global (no `GROUP BY`; key `__group__`), `N > 1` | `cascade_global = true` | `partial[N] -> gather -> combine[1]` (connections `aggregate-cascade-input`, `aggregate-cascade-gather`) |
+| | `cascade_global = false` | `gather(N -> 1) -> aggregate[1]`: one task folds every lane |
+| | `cascade_global = auto` (default): estimated input rows `>= partial_min_input_rows` (1,048,576) | cascade |
+| | `auto`: below the bound or no estimate | gather |
+| Grouped (`GROUP BY`), `N > 1` | `partial = true` (default) **and** input row estimate **and** NDV for every key **and** rows `>= partial_min_input_rows` **and** estimated groups `<= rows / partial_min_reduction_factor` (8x) | `partial[N] -> hash-shuffle by keys (N -> P) -> final[P]` (connections `aggregate-partial-input`, `aggregate-repartition`) |
+| | otherwise (`partial = false`, no statistics, small input, little reduction) | `hash-shuffle by keys (N -> P) -> aggregate[P]`: no partial, every partition owns complete groups (`aggregate-shuffle-input`, `aggregate-repartition`) |
+
+Derived shapes follow the same rows:
+
+- `SELECT DISTINCT` is a grouped aggregate without functions: grouped rule.
+- `count(distinct x)` is an inner dedup aggregate grouped by `(keys, x)` with no functions
+  (grouped rule, groups estimated as the NDV product) and an outer aggregate over its
+  output: global rule when there is no `GROUP BY` (the dedup's `P` lanes are its `N`),
+  grouped rule otherwise. Mixed `DISTINCT` and plain functions use the same two levels.
+
+`P`, from `ChooseAggregatePartitionCount`: an explicit `[shuffle] partitions` wins; else
+`min(N, max(workers / 2, 1))`, widened up to `min(N, workers)` (about 1,048,576 groups per
+partition) when every key is fixed-width (integer, float, bool, decimal), statistics exist
+and the input has at least `2 * workers * 1,048,576` rows; `[shuffle] max_partitions` caps
+it. Grouping sets use the join partition count: `[shuffle] partitions` or `min(N, max(workers / 2, 1))`.
+
+PR #387 (open) adds a run-time partial decision for keys without statistics
+(`partial_sample_rows`, `partial_max_groups`); the table above describes master without it.
+
 ### Bound sweep for the global cascade (2026-10-29)
 
 Where the global cascade starts to pay off on a warm JIT cache. One Parquet
