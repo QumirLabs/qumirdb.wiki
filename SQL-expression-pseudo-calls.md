@@ -15,8 +15,28 @@ Keep this list updated when adding another call name handled specially by
 | `qdb_in_list(lhs, item...)` | SQL scalar `IN (...)` | Binds `lhs` once, hoists its nullable guard, and builds equality/OR expressions over its plain value. Per-item three-valued logic remains only for nullable items. The call never reaches Qumir name resolution. |
 | `strcat(a, b)` | SQL `a || b` | Becomes `qdb_string_concat(__arena__, a, b)`. `__arena__` is the project kernel's hidden scratch-arena parameter. `strcat` itself is not a runtime symbol. |
 | `regexp_replace(str, pattern, replacement)` | SQL function syntax | Constant `pattern` and `replacement` are registered once per query, then the call becomes `qdb_regexp_replace(__arena__, __regexes__[id], str)`. The current three-argument form replaces only the first match; flags are not supported yet. |
-| `qdb_string_view_sql_like(str, pattern)` | SQL `str LIKE pattern` | When `pattern` is a constant with no `_`, the expander picks a direct match from the shape of its `%`: none is `qdb_like_equals`, a trailing `%` is `qdb_like_prefix`, a leading `%` is `qdb_like_suffix`, both are `qdb_like_contains`. These run a `memcmp` or `memmem` on the string bytes. Any other pattern keeps the general matcher `qdb_string_view_sql_like`. |
+| `qdb_string_view_sql_like(str, pattern)` | SQL `str LIKE pattern` | A constant pattern may take a direct matcher; see [the LIKE table](#which-like-pattern-takes-which-matcher). |
 | `coalesce(a, ...)` | SQL function syntax | Becomes a typed `if` chain selecting the first valid argument. |
+
+### Which LIKE pattern takes which matcher
+
+`ClassifyLikePattern` in
+[annotate_type.cpp](https://github.com/QumirLabs/qumirdb/blob/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe/qdb/kernel/annotate_type.cpp)
+(master `5c5a48e8`) looks at the pattern when it is a string literal, under casts
+too. The *direct matchers* `qdb_like_equals`, `qdb_like_prefix`, `qdb_like_suffix`
+and `qdb_like_contains` run a `memcmp` or `memmem` on the string bytes against the
+literal's middle part; the *general matcher* `qdb_string_view_sql_like` walks the
+pattern at run time. Runs of `%` at either end count as one.
+
+| SQL | Direct matcher | General matcher | Rule |
+|---|---|---|---|
+| `s LIKE 'abc'` | `qdb_like_equals` | — | no `%` and no `_` |
+| `s LIKE 'abc%'` | `qdb_like_prefix` | — | `%` only at the end |
+| `s LIKE '%abc'` | `qdb_like_suffix` | — | `%` only at the start |
+| `s LIKE '%abc%'` | `qdb_like_contains` | — | `%` at both ends, none inside |
+| `s LIKE 'a%c'`, `'%a%c%'` | — | always | a `%` inside the middle part |
+| `s LIKE 'a_c'`, `'%a_c%'` | — | always | any `_` |
+| `s LIKE col`, `s LIKE f(x)` | — | always | the pattern is not a literal |
 
 `qdb_in_list` unwraps `Nullable[T]` internally only after testing `Valid`. There
 is intentionally no standalone `qdb_unwrap_nullable` call: an unguarded unwrap
