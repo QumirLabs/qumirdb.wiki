@@ -84,29 +84,37 @@ reach `partial_min_input_rows`, `true` and `false` force it on or off.
 
 ### Which aggregate takes which parallel plan
 
-The rules of `LowerAggregate` in `qdb/scheduler/plan_lowerer.cpp` (master after PR #390,
-commit `ed0cedc8`). `N` is the number of input lanes (scan splits under the threaded
-scheduler, carried through filters and projects; a grouped aggregate below yields its
-partition count). Row and NDV estimates are the optimizer's `Stats_` of the aggregate input.
+How `LowerAggregate` (`qdb/scheduler/plan_lowerer.cpp`, master after PR #390, commit
+`ed0cedc8`) expands each SQL shape. *One stage*: a single aggregate program over the whole
+input, gathered or hash-shuffled to it. *Two stages*: a parallel pre-aggregate (`partial`) on
+every input lane, then the aggregate over its output. `N` is the number of input lanes (scan
+splits under the threaded scheduler, carried through filters and projects); `P` is the
+partition count chosen below. Row and NDV estimates are the optimizer's `Stats_` of the
+aggregate input.
 
-| Aggregate | Condition | Plan |
-|---|---|---|
-| Any, `N <= 1` (single scheduler, one scan split, single-lane input) | always | one aggregate task; `partial` and `cascade_global` do not apply |
-| Grouping sets (`ROLLUP`, `CUBE`, `GROUPING SETS`), `N > 1` | always, no setting | `partial[N] -> hash-shuffle by (__grouping_id__, keys) -> combine[P]`; with only the empty set, `partial[N] -> gather -> combine[1]` |
-| Global (no `GROUP BY`; key `__group__`), `N > 1` | `cascade_global = true` | `partial[N] -> gather -> combine[1]` (connections `aggregate-cascade-input`, `aggregate-cascade-gather`) |
-| | `cascade_global = false` | `gather(N -> 1) -> aggregate[1]`: one task folds every lane |
-| | `cascade_global = auto` (default): estimated input rows `>= partial_min_input_rows` (1,048,576) | cascade |
-| | `auto`: below the bound or no estimate | gather |
-| Grouped (`GROUP BY`), `N > 1` | `partial = true` (default) **and** input row estimate **and** NDV for every key **and** rows `>= partial_min_input_rows` **and** estimated groups `<= rows / partial_min_reduction_factor` (8x) | `partial[N] -> hash-shuffle by keys (N -> P) -> final[P]` (connections `aggregate-partial-input`, `aggregate-repartition`) |
-| | otherwise (`partial = false`, no statistics, small input, little reduction) | `hash-shuffle by keys (N -> P) -> aggregate[P]`: no partial, every partition owns complete groups (`aggregate-shuffle-input`, `aggregate-repartition`) |
+With `N <= 1` (single scheduler, one scan split, single-lane input) every shape is one
+aggregate task without gather or shuffle; no setting applies. The rules below are for `N > 1`.
 
-Derived shapes follow the same rows:
+| SQL | One stage | Two stages | Rule |
+|---|---|---|---|
+| `SELECT agg(x) FROM t` (no `GROUP BY`) | `gather N->1 -> aggregate[1]` | `partial[N] -> gather -> combine[1]` | `[aggregate] cascade_global`: `true` two stages, `false` one; `auto` (default) two stages when the estimated input rows are `>= partial_min_input_rows` (1,048,576), else one (also when there is no estimate) |
+| `SELECT k, agg(x) FROM t GROUP BY k` | `hash-shuffle by k, N->P -> aggregate[P]` (every partition owns complete groups) | `partial[N] -> hash-shuffle by k, N->P -> final[P]` | two stages when `[aggregate] partial = true` (default) **and** the input has a row estimate **and** an NDV estimate for every key **and** rows `>= partial_min_input_rows` **and** estimated groups `<= rows / partial_min_reduction_factor` (8); otherwise one stage |
+| `SELECT DISTINCT k1, k2 FROM t` | as `GROUP BY k1, k2` | as `GROUP BY k1, k2` | an aggregate without functions: the grouped rule |
+| `GROUP BY ROLLUP / CUBE / GROUPING SETS` | never | `partial[N] -> hash-shuffle by (__grouping_id__, keys), N->P -> combine[P]`; with only the empty set `()`: `partial[N] -> gather -> combine[1]` | always two stages, no setting |
 
-- `SELECT DISTINCT` is a grouped aggregate without functions: grouped rule.
-- `count(distinct x)` is an inner dedup aggregate grouped by `(keys, x)` with no functions
-  (grouped rule, groups estimated as the NDV product) and an outer aggregate over its
-  output: global rule when there is no `GROUP BY` (the dedup's `P` lanes are its `N`),
-  grouped rule otherwise. Mixed `DISTINCT` and plain functions use the same two levels.
+Two-level shapes are two aggregates in the plan, and each level takes its own row:
+
+- `SELECT count(DISTINCT x) FROM t`: an inner dedup `GROUP BY x` (grouped rule, groups
+  estimated as `NDV(x)`), then an outer global aggregate over its `P` output lanes (global
+  rule with `N = P`). Two to four stages in total.
+- `SELECT k, count(DISTINCT x) FROM t GROUP BY k`: inner dedup `GROUP BY k, x` (grouped rule,
+  groups estimated as `NDV(k) * NDV(x)`), outer `GROUP BY k` over `P` lanes (grouped rule).
+- `count(DISTINCT x)` mixed with plain functions such as `sum(y)`: the same two levels; the
+  inner computes the plain functions per `(k, x)`, the outer combines them.
+
+Connection labels in plan dumps: global cascade `aggregate-cascade-input` /
+`aggregate-cascade-gather`; grouped two stages `aggregate-partial-input` /
+`aggregate-repartition`; grouped one stage `aggregate-shuffle-input` / `aggregate-repartition`.
 
 `P`, from `ChooseAggregatePartitionCount`: an explicit `[shuffle] partitions` wins; else
 `min(N, max(workers / 2, 1))`, widened up to `min(N, workers)` (about 1,048,576 groups per
