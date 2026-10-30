@@ -7,20 +7,31 @@ affected.
 
 ## Layout
 
+Two variants of the same data exist; they differ only in the Parquet physical
+type of the `DECIMAL(15,2)` columns. Row order and values are identical
+(checked, see below).
+
+| Directory | Physical type of `DECIMAL(15,2)` | Writer | Size SF1 / SF10 | Use |
+|---|---|---|---|---|
+| `decimal/pq1`, `decimal/pq10` | `INT64` (DuckDB style for precision <= 18) | DuckDB 1.5.6 `COPY`, from the FLBA(7) files | 217 MB / 2.2 GB | default decimal data, runner base directory |
+| `decimal-flba7/pq1`, `decimal-flba7/pq10` | `FIXED_LEN_BYTE_ARRAY(7)` | `tbl2parquet --decimal` (Arrow C++) | 245 MB / 2.5 GB | tests of the FLBA decimal reader |
+| `pq1_decimal`, `pq10_decimal` (symlinks) | as `decimal-flba7` | | | old names (2026-05-30); they point to the FLBA(7) data, as before |
+| `pq1`, `pq10`, `pq100` | `DOUBLE` | | | DOUBLE variant, unchanged |
+
 ```
 ~/Projects/tpch/
   pq1/ pq10/ pq100/           DOUBLE variant (unchanged)
-  decimal/
-    pq1/                      DECIMAL(15,2), SF1,  245 MB, 8 tables
-    pq10/                     DECIMAL(15,2), SF10, 2.5 GB, 8 tables
-  pq1_decimal  -> decimal/pq1     compatibility symlinks (old names, 2026-05-30)
-  pq10_decimal -> decimal/pq10
+  decimal/pq1, pq10           DECIMAL(15,2) as INT64
+  decimal-flba7/pq1, pq10     DECIMAL(15,2) as FIXED_LEN_BYTE_ARRAY(7)
+  pq1_decimal  -> decimal-flba7/pq1
+  pq10_decimal -> decimal-flba7/pq10
   duckdb-results-decimal/     DuckDB references for the decimal data (see below)
 ```
 
 `decimal/` is a complete runner base directory: `benchmark/tpch/run_tpch.sh`
 discovers `pq*` under it and takes the scale parameters from the repository
-(`benchmark/tpch/params/sf<N>.sh`), so no runner change is needed:
+(`benchmark/tpch/params/sf<N>.sh`), so no runner change is needed. The same
+works for `decimal-flba7`:
 
 ```sh
 RENDER_ONLY=1 MODE=sql OUT_DIR=/tmp/render bash benchmark/tpch/run_tpch.sh ~/Projects/tpch/decimal
@@ -32,26 +43,45 @@ MODE=sql QDB_ARGS="--jit:cache_dir=$PWD/build/jit-cache" OUT_DIR=build/results/t
 
 Generated on 2026-05-30 with dbgen (`TPC-H V3.0.1/dbgen`) and
 `~/Projects/tpch/tbl2parquet/tbl2parquet --input <tbl dir> --output <dir> --decimal`
-(writer `parquet-cpp-arrow version 24.0.0`). The `.tbl` sources were deleted
+(writer `parquet-cpp-arrow version 24.0.0`); these files are `decimal-flba7/`
+(until 2026-10-30 they lived in `decimal/`). The `.tbl` sources were deleted
 afterwards. To regenerate, rebuild `tbl2parquet` first (`make` in its directory;
 the old binary links against `libparquet.2400`, which Homebrew no longer ships).
 
-Schema: keys `INT32`, dates `INT32`/`DATE`, strings `BYTE_ARRAY`, and the nine
-money columns `FIXED_LEN_BYTE_ARRAY(7)` with converted type `DECIMAL`,
+The INT64 files in `decimal/` were created on 2026-10-30 from the FLBA(7) files,
+one table at a time (DuckDB 1.5.6):
+
+```sql
+SET preserve_insertion_order=true;
+COPY (SELECT * FROM read_parquet('decimal-flba7/pq10/lineitem.parquet'))
+  TO 'decimal/pq10/lineitem.parquet' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 1048576);
+```
+
+Schema (both variants): keys `INT32`, dates `INT32`/`DATE`, strings
+`BYTE_ARRAY`, and the nine money columns with converted type `DECIMAL`,
 precision 15, scale 2: `c_acctbal`, `s_acctbal`, `p_retailprice`,
 `ps_supplycost`, `o_totalprice`, `l_quantity`, `l_extendedprice`, `l_discount`,
-`l_tax`. Row groups and row counts match the DOUBLE files (lineitem: 11 row
-groups / 6 001 215 rows at SF1, 59 / 59 986 052 at SF10). Column statistics
-(min/max) are present.
+`l_tax`. Column statistics (min/max) are present in both.
 
-Integrity check (DuckDB 1.5.6): `count(*)` of all 8 tables equals the DOUBLE
-variant at both scales; `sum(l_extendedprice)` is 229577310901.20 at SF1
-(DOUBLE rounds to the same) and 2293813156773.36 at SF10 (the DOUBLE sum rounds
-to .37: accumulated floating-point error over 60M rows, not a data difference).
+| Property | `decimal-flba7` (Arrow) | `decimal` (DuckDB) |
+|---|---|---|
+| `created_by` | `parquet-cpp-arrow version 24.0.0` | `DuckDB version v1.5.6 (build 069cc9f9b5)` |
+| money column physical type | `FIXED_LEN_BYTE_ARRAY(7)` | `INT64` |
+| compression | ZSTD | ZSTD |
+| column repetition | `REQUIRED` | `OPTIONAL` (DuckDB always writes optional columns) |
+| `INT32` keys | no converted type | converted type `INT_32` |
+| row groups | irregular (Arrow writer, up to 1 048 576 rows) | `ROW_GROUP_SIZE 1048576` |
+| lineitem row groups, SF1 / SF10 | 11 / 59 | 6 / 58 |
+| orders row groups, SF1 / SF10 | 3 / 27 | 2 / 15 |
 
-An alternative with `INT64` physical storage is DuckDB's tpch extension
-(`CALL dbgen(sf=…)` produces `DECIMAL(15,2)`; `COPY … TO '…parquet'`). A
-`DECIMAL(38,2)` / `FIXED_LEN_BYTE_ARRAY(16)` variant has not been generated.
+Row counts of all 8 tables are equal to the FLBA(7) files and to the DOUBLE
+variant. For every table at both scales a hash of the row number together with
+all column values (decimals as text) is equal between `decimal-flba7` and
+`decimal`, so values and row order are identical. `sum(l_extendedprice)` is
+229577310901.20 at SF1 (DOUBLE rounds to the same) and 2293813156773.36 at SF10
+(the DOUBLE sum rounds to .37: accumulated floating-point error over 60M rows,
+not a data difference). A `DECIMAL(38,2)` / `FIXED_LEN_BYTE_ARRAY(16)` variant
+has not been generated.
 
 ## DuckDB references
 
@@ -82,6 +112,8 @@ projected columns keep `DECIMAL(15,2)`. Values therefore print with a fixed
 number of decimals (`37734107.00`), unlike the DOUBLE references.
 
 ## QumirDB results (2026-10-30)
+
+Measured on the `FIXED_LEN_BYTE_ARRAY(7)` files (then in `decimal/`, now `decimal-flba7/`).
 
 qdb: origin/master 9d589683 (RelWithDebInfo), `MODE=sql`, `--format csv`, separate
 `--jit:cache_dir`, one warm-up pass, then the measured pass; exec time is the
