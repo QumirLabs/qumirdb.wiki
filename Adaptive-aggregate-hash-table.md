@@ -171,37 +171,66 @@ functions. The aggregate adds `aggregation/aggregation_rows.oz`.
 - **Scope.** The row layout takes fixed-width keys (integers, dates, decimals,
   `f64`, booleans, alone or together, nullable or not) and fixed-width states
   (COUNT, SUM, MIN, MAX over numbers and booleans, and AVG built from them).
-  String keys and string MIN/MAX keep the old table.
+  A string key is a fixed-width handle in the row, with its bytes in the arena
+  ([#386](https://github.com/QumirLabs/qumirdb/pull/386)); a string MIN/MAX
+  state keeps the old table.
 
 ## Step 5: choosing, from estimates and at run time
 
-### At planning
+### Which aggregate takes which table
 
-Every aggregate task with state words starts as a swiss table. The row layout
-can serve fixed-width keys and states only, so a string key or state keeps the
-swiss table. The bound `G` is the number of groups from which rows are faster.
-With `S` state words and rows of `R` bytes it is
+How `AggregateMayUseRowLayout` and `PlanAggregateTable`
+([planner_helpers.cpp](https://github.com/QumirLabs/qumirdb/blob/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe/qdb/exec/planner_helpers.cpp))
+and `BuildAggRowLayout`
+([gen.cpp](https://github.com/QumirLabs/qumirdb/blob/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe/qdb/kernel/gen.cpp))
+treat each aggregate, master `5c5a48e8`. Terms:
 
-```
-G = 8 MiB / S^1.5 / R
-```
+- *Swiss*: the control-byte table above; *rows*: the row layout. The table is per
+  task; every parallel task of one aggregate makes the same choice.
+- *State words*: `S`, one 8-byte word per aggregate state buffer; a grouping
+  without aggregate functions has none. *Row bytes* `R`: hash, key and `S` words,
+  8-byte aligned (16 with a decimal key). A string key is a fixed-width handle in
+  the row, with its bytes in the arena (since
+  [#386](https://github.com/QumirLabs/qumirdb/pull/386)); a string state
+  (`min`/`max` over strings) has no row form.
+- *Bound* `G = 8 MiB / S^1.5 / R` (`AggregateRowLayoutMinGroups`): the groups from
+  which rows are faster; 92,681 groups for an `i64` key with two state words.
+- *Estimated groups*: the optimizer's group estimate of the aggregate divided by
+  its partition count, capped by the groups that the 256 MiB byte budget of the
+  swiss slots holds (`EstimateAggregateInitialCapacity`), so an overestimate
+  ([#342](https://github.com/QumirLabs/qumirdb/issues/342)) cannot allocate more
+  than a swiss table would have.
+- The setting: `[aggregate] table = auto|swiss|row` (`TAggregateSettings::Table`,
+  `EAggregateTableKind`; `--aggregate:table=row` on the command line of `qdb` and
+  `test_reg`), described in the [Settings reference](Settings-reference#aggregate).
 
-for example 92,681 groups for an `i64` key with two state words. The task starts
-with at most the slots whose 7/8 load holds `G` groups, so the table has to
-grow, and with it move to rows, exactly when it reaches `G`. The estimate of the
-task's groups does not start the task in rows. Its only use is to size the
-entries at the move (see below).
+| SQL | Swiss | Rows | Rule |
+|---|---|---|---|
+| `SELECT k, sum(x), count(*) FROM t GROUP BY k` (fixed-width or string keys, fixed-width states) | `auto`: starts swiss with at most the slots whose 7/8 load holds `G` groups, and stays while the groups are below `G`; `swiss`: always | `auto`: moves at the growth that would pass `G` groups, with entries for `max(2 * moved groups, estimated groups)`; `row`: starts in rows with entries for the estimated groups | the kernels carry a row layout under `row`, and under `auto` when the aggregate has state words |
+| `SELECT k, min(s), max(s) FROM t GROUP BY k` with a string `s` (a string state) | always | never | `BuildAggRowLayout` builds no layout for a string reducer, under every setting |
+| `SELECT DISTINCT k1, k2 FROM t`, the dedup of `count(DISTINCT x)` or of an `IN` subquery (no aggregate functions, no state words) | `auto` and `swiss`: always, with master's sizing | `row`: starts in rows | rows save state reads; without states they save nothing, so `auto` keeps swiss |
+| `SELECT sum(x) FROM t` (a global aggregate, no `GROUP BY`), and `GROUPING SETS` with the empty set `()` | always | never | the generated init seeds groups over an empty input (`EmptyInputGroups`); such kernels have no row layout |
+| browser export | always | never | `plan_export` keeps every aggregate swiss |
 
-This is option B of the design discussion. Option A, in the reference
-[#361](https://github.com/QumirLabs/qumirdb/pull/361), started a task in rows
-when its estimated groups were at least `G`. A tenfold overestimate then left a
-small table in rows, where a table that fits in the cache costs up to twice as
-much per row. With B a wrong estimate costs at most a larger first allocation of
-the row entries, and that is capped.
+Notes:
 
-A grouping without aggregates (DISTINCT, the deduplication of
-`COUNT(DISTINCT x)` or of an IN subquery) has no state words, so rows save no
-reads. It stays a swiss table with master's sizing under `auto`.
+- The estimate never starts an `auto` task in rows. Its only use is to size the
+  entries at the move. This is option B of the design discussion; option A, in the
+  reference [#361](https://github.com/QumirLabs/qumirdb/pull/361), started a task
+  in rows when its estimated groups were at least `G`, and a tenfold overestimate
+  then left a small table in rows, where a table that fits in the cache costs up to
+  twice as much per row. With B a wrong estimate costs at most a larger first
+  allocation of the row entries, and that is capped.
+- The move happens exactly when the swiss table would be rewritten anyway: a table
+  that has to grow while it holds at least `G` groups moves its groups, in their
+  dense order, into rows, and the rest of the batch continues there
+  ([#342](https://github.com/QumirLabs/qumirdb/issues/342): TPC-DS q98 estimates
+  141,573 groups and gets 15,070, so the choice is also made at run time). A table
+  that is sized right does not rebuild its entries again. There is no way back; a
+  small row table loses only 1–4 ns per row.
+- Task labels name the table: `aggregate [swiss table, rows from G groups, sized
+  for N]`, `aggregate [row table]` and `aggregate [swiss table]`. The scheduler
+  diagnostics of `--verbose` print the setting as `aggregate_table=`.
 
 ### Where the bound comes from
 
@@ -222,50 +251,18 @@ table ahead until 1–8M groups. With 18 tasks the crossover drops to 0.1–0.35
 because the tasks share the cache. The single-thread prototype had pointed to a
 bound ten times too high.
 
-### At run time
-
-Estimates can be wrong. In
-[#342](https://github.com/QumirLabs/qumirdb/issues/342) TPC-DS q98 estimates
-141,573 groups and gets 15,070. So the choice is also made at run time:
-
-- An old table that has to grow while it holds at least `G` groups does not
-  rehash. It moves its groups, in their dense order, into rows, and the rest of
-  the batch continues there.
-- The move happens exactly when the table would be rewritten anyway.
-- The entries of the move are sized for the larger of twice the groups moved
-  and the estimated groups of the task. That estimate is capped by the groups
-  that the byte budget of the swiss slots holds, so a grossly overrated estimate
-  ([#342](https://github.com/QumirLabs/qumirdb/issues/342)) cannot allocate more
-  than a swiss table would have. A table that is sized right does not rebuild
-  its entries again.
-- There is no way back. A small row table loses only 1–4 ns per row.
-
 ## Settings and diagnostics
 
-**The setting** is `[aggregate] table = auto|swiss|row`
-(`TAggregateSettings::Table`, `EAggregateTableKind`), described in the
-[Settings reference](Settings-reference#aggregate). On the command line of `qdb`
-and `test_reg` it is `--aggregate:table=row`. There is no separate flag and no
-environment variable.
-
-| value | effect |
-|---|---|
-| `auto` (default) | Start swiss, move to rows at `G` groups, as above. |
-| `swiss` | Master's code: the kernels have no row layout. |
-| `row` | Start in rows, with entries for the estimated groups (capped). |
-
-`AggregateMayUseRowLayout` decides `spec.AggregateRowLayout`, the gate of the
-kernels: set under `row`, and under `auto` for an aggregate with state words.
-With `swiss`, and for a grouping without aggregates under `auto`, the kernels
-carry no row layout. A string key or state, and groups over an empty input, have
-none either. The browser export keeps every aggregate swiss.
+The setting and the table it selects are in
+[the table above](#which-aggregate-takes-which-table): `[aggregate] table =
+auto|swiss|row`. `AggregateMayUseRowLayout` decides `spec.AggregateRowLayout`, the
+gate of the kernels: set under `row`, and under `auto` for an aggregate with state
+words; a string state or groups over an empty input leave the kernels without a
+row layout under every setting.
 
 **Diagnostics**
 
-- The task labels name the table: `aggregate [swiss table, rows from G groups,
-  sized for N]`, `aggregate [row table]` and `aggregate [swiss table]`.
-- The scheduler diagnostics of `--verbose` print the setting as
-  `aggregate_table=`.
+- The task labels and `--verbose` output are listed under the table.
 - The operator instrumentation (`--instrumentation`) prints
   `hash_row_layout_tasks`, the number of tasks whose table is in rows at the end,
   row joins included. See [Operator instrumentation](Operator-instrumentation).
@@ -345,7 +342,7 @@ warm-up, and the cells are medians. Ratios are to master; the focus queries ran
 - Scale the bound with the number of tasks that share the cache.
 - A lower load for small row tables: at 8K–64K groups, 3.8 ns per row at load
   1/4 against 5.8 ns at load 1/2.
-- String keys and string states in rows.
+- String states in rows (string keys came with [#386](https://github.com/QumirLabs/qumirdb/pull/386)).
 
 ## References
 
