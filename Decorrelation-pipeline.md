@@ -140,18 +140,32 @@ of [#131](https://github.com/QumirLabs/qumirdb/pull/131).
 
 ## What the builder covers
 
-- **Built:**
-  - SELECT, FROM, WHERE, GROUP BY, HAVING, ORDER BY, LIMIT, DISTINCT;
-  - tables, inner and outer joins with ON, USING and NATURAL;
-  - derived tables, CTEs, implicit LATERAL;
-  - `EXISTS`, `IN`, `NOT IN` and scalar subqueries, nested ones too, including
-    those in aggregate arguments.
-- **Rejected with a clear error:**
-  - UNION, INTERSECT and EXCEPT;
-  - window functions, ROLLUP and grouping sets;
-  - subqueries in JOIN conditions, GROUP BY and ORDER BY;
-  - CTEs that read an enclosing query, and `WITH RECURSIVE`;
-  - aggregates over outer columns.
+How the new builder (`qdb/plan/build/`, PR
+[#350](https://github.com/QumirLabs/qumirdb/pull/350) at `ec7a0ce2`) treats each
+construct. Terms: a *dependent join* (`TDependentJoinOperator`) evaluates its right
+side once per left row; its kinds are inner, left, semi, anti, *mark* (a
+three-valued marker column) and *single* (a left join that fails on a second right
+row). *Rejected* means `BuildCanonicalPlan` returns the error quoted in the last
+column; the legacy pipeline (`build.cpp`) is unaffected.
+
+| SQL | Built as | Rejected | Rule (error) |
+|---|---|---|---|
+| `EXISTS (SELECT ...)` in WHERE, HAVING or SELECT | dependent mark join over the block's tree; the expression reads `__mark_N` | — | the subquery keeps its aggregates, `ORDER BY` and `LIMIT`; `NOT EXISTS` is `!` over the marker |
+| `x IN (SELECT y ...)`, `x NOT IN (...)` | dependent mark join with the predicate `x == __in_N`; `NOT IN` is `!` over the marker, so it keeps its NULL semantics | the subquery has several columns | `subquery must return exactly one column` |
+| `(SELECT ...)` as a scalar value | dependent single join; the expression reads `__scalar_N` | several columns | `subquery must return exactly one column` |
+| a subquery inside an aggregate argument, `sum((SELECT ...))` | the dependent join attaches below the aggregate; other subqueries of the block attach above it | — | `TExprTranslator` attaches while it walks an aggregate call |
+| a subquery in a JOIN condition, GROUP BY or ORDER BY | — | always | `subqueries in JOIN conditions / GROUP BY / ORDER BY are not supported yet` |
+| a FROM item that reads the items before it (implicit LATERAL): a derived table with outer references | dependent inner, left or semi join, as the right input | a right or full join, or `USING` on it | `a join input that reads the other input must be the right input of an inner, left or semi join`; `USING with a correlated join input is not supported yet` |
+| tables, inner and outer joins with `ON`, `USING`, `NATURAL`; derived tables; CTEs; `WHERE`, `GROUP BY`, `HAVING`, `DISTINCT`, `ORDER BY`, `LIMIT` | ordinary operators, clause by clause | `OFFSET` without `LIMIT`; `SELECT` without `FROM` | `OFFSET without LIMIT is not supported yet`; `SELECT without FROM is not supported yet` |
+| an aggregate over a column of an enclosing query, `GROUP BY` such a column | — | always | `an aggregate over columns of an enclosing query is not supported yet`; `GROUP BY on a column of an enclosing query is not supported yet` |
+| a CTE that reads an enclosing query; `WITH RECURSIVE` | — | always | `CTE <name> reads columns of an enclosing query; this is not supported yet`; `WITH RECURSIVE is not supported yet` |
+| `UNION`, `INTERSECT`, `EXCEPT` | — | always | `UNION, INTERSECT and EXCEPT are not supported by the new builder yet` |
+| window functions; `ROLLUP`, `CUBE`, `GROUPING SETS`, `GROUPING()` | — | always | `window functions are not supported by the new builder yet`; `ROLLUP, CUBE and GROUPING SETS are not supported by the new builder yet` |
+
+Every subquery becomes a dependent join, correlated or not; one whose right side
+has no outer reference is an ordinary join, and turning it into one is the first
+rule of unnesting. Nothing is decorrelated: a disjunction or negation over a
+subquery stays an ordinary expression.
 
 ## Stage 1 comparison with the legacy pipeline
 
