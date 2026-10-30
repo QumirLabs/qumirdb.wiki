@@ -1,27 +1,32 @@
 # Decimal arithmetic typing
 
 How `DecimalBinaryValueType` (`qdb/kernel/annotate_type.cpp`) types a binary operator with
-a DECIMAL operand, as of PR #404 (typing of `DECIMAL * DECIMAL`) and PR #406 (its kernel).
+a DECIMAL operand, as of PR #404 (typing of `DECIMAL * DECIMAL`), PR #406 (its kernel), PR #429
+(`SUM`) and PR #431 (integer operands).
 *p* and *s* are precision and scale; *int digits* is `p - s`. `MaxDecimalPrecision` is 38:
 the storage of every decimal is `i128`, which holds 38 decimal digits. An integer operand
 counts as `DECIMAL(w, 0)` with `w` the digits of its SQL type (TINYINT 3, SMALLINT 5,
-INTEGER 10, BIGINT 19); an integer literal is INTEGER when its value fits. A fractional
-literal beside a decimal is a decimal of its own digits (`0.125` is `DECIMAL(3,3)`; more than
-18 digits stay DOUBLE). The same rules type the plan (`AnnotateExprType`) and the kernel
+INTEGER 10, BIGINT 19). A literal beside a decimal is a decimal of its own digits: `100` is
+`DECIMAL(3,0)`, `0.125` is `DECIMAL(3,3)` (a fractional literal of more than 18 digits stays
+DOUBLE). DuckDB types an integer literal as INTEGER instead, so `DECIMAL(5,2) - 1` is
+`DECIMAL(6,2)` here and `DECIMAL(13,2)` there; the value is the same. The same rules type the plan (`AnnotateExprType`) and the kernel
 (`ExpandDecimal`), which then aligns the operands' scales with `qdb_decimal_scale_up`.
 
 | SQL | Operands | Result type | Rule |
 |---|---|---|---|
 | `a + b`, `a - b` | decimal, decimal | `DECIMAL(min(38, max(int digits) + s + 1), s)`, `s = max(s1, s2)` | common scale, the wider integer part, one carry digit |
-| `a + b`, `a - b` | decimal, integer or DOUBLE | `DECIMAL(min(38, p + 1), s)` of the decimal | the other operand is converted to the decimal's scale |
+| `a + b`, `a - b` | decimal, integer | as decimal, decimal with the integer as `DECIMAL(w, 0)` | `DECIMAL(5,2) + BIGINT` is `DECIMAL(22,2)` |
+| `a + b`, `a - b` | decimal, DOUBLE literal of more than 18 digits | `DECIMAL(min(38, p + 1), s)` of the decimal | the literal is converted to the decimal's scale |
 | `a * b` | decimal, decimal | `DECIMAL(min(38, p1 + p2), s1 + s2)` | the digits of a product add; `s1 + s2 > 38` is a typing error (no DECIMAL type holds it: cast an operand to a smaller scale or to DOUBLE). Past 38 digits the `i128` product can overflow; see below |
-| `a * b` | decimal, integer | `DECIMAL(min(38, p + 1), s)` of the decimal | kernel `qdb_decimal_mul_i64`; the integer is not widened to its `DECIMAL(w, 0)` |
+| `a * b` | decimal, integer | `DECIMAL(min(38, p + w), s)` | the integer as `DECIMAL(w, 0)`; kernel `qdb_decimal_mul_i64` |
 | `a / b` | decimal, decimal | `DECIMAL(int digits1 + s2 + s, s)`, `s = max(6, s1 + p2 + 1)`; when that precision passes 38: `DECIMAL(38, 38 - (int digits1 + s2))`, and DOUBLE when this scale is below `s1` | integral digits first, then fractional ones (`DecimalDivisionSpec`); a quotient that could not keep the dividend's scale is a DOUBLE. DuckDB types every `decimal / decimal` as DOUBLE |
 | `a / b` | decimal, integer | the decimal's `DECIMAL(p, s)` | integer division of the scaled value (`qdb_decimal_div_i64`) |
 | `a % b` | decimal, decimal or integer | `DECIMAL(min(38, max(int digits) + s), s)`, `s = max(s1, s2)` | common scale, the wider integer part (DuckDB's rule); the result takes the dividend's sign |
 | `a < b`, `a = b`, ... | decimal, decimal or integer or fractional literal | `BOOLEAN` | both sides are scaled to the common scale |
 | any of the above | decimal, non-literal DOUBLE | `DOUBLE` | an approximate operand makes the operation approximate: the decimal is converted like `CAST(... AS DOUBLE)` (except `%`, which has no DOUBLE kernel) |
 | `NULL * a` | bare NULL, decimal | as `INTEGER * a` | a decimal in the NULL's place would double precision and scale |
+| `CASE`, `COALESCE` | decimal, decimal or integer | `DECIMAL(min(38, max(int digits) + s), s)`, `s = max(s1, s2)` | an integer branch counts as `DECIMAL(w, 0)`; beside a non-literal DOUBLE the result is DOUBLE |
+| `SUM(a)` (also the window `sum`) | decimal | `DECIMAL(38, s)` | a sum needs more digits than its terms, as in DuckDB; `avg` is `sum / count` and keeps that type |
 
 Zero divisors: `/` and `%` of exact numbers yield NULL (a `NULLIF` guard is added when the
 divisor is not a non-zero literal), so their result is nullable.
