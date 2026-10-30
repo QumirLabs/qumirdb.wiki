@@ -124,7 +124,8 @@ with spaces between cells. JSON escaping keeps quotes and newlines inside string
 values on that same line. Empty tables/results use `"rows": []`.
 
 Supported JSON fixture and result types are signed/unsigned integers through
-64 bits, `f64`, `bool`, and `string`, with optional nullability. All 64-bit
+64 bits, `f32`, `f64`, `bool`, and `string`, with optional nullability. An `f32`
+fixture column becomes a Parquet FLOAT column; a query reads it widened to `f64`. All 64-bit
 integers use decimal strings, parsed without conversion through double. Smaller
 integers may use JSON numbers. Overflow, invalid row widths, duplicate input
 schema fields, and NULL in a non-nullable input column are errors. Result schemas

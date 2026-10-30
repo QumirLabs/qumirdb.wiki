@@ -77,3 +77,21 @@ offsets 40, 48, and 56. The table ABI therefore remains 104 bytes.
 Allocation must happen only after borrowed lookup reports a miss. A failure
 during allocation or insertion must leave the table logically unchanged and
 return an error.
+
+## Float widths
+
+| Source | Engine type | Rule |
+|---|---|---|
+| Parquet DOUBLE | `f64` | 8-byte column buffer, the only float width the operators compute with |
+| Parquet FLOAT | `f32` at the scan only | The scan kernel reads the 4-byte buffer as `f32`; a projection inserted at plan build (`WidenStorageFloats`, `qdb/plan/build.cpp`) casts every `f32` column to `f64`, so filters, aggregates, joins and the text sink see `f64` |
+
+Width helpers (`ColumnFixedWidth`, sort and shuffle widths, instrumentation,
+`EstimateTypeWidth`) and the text sink take the float width from
+`TFloatType::BitWidth()`, so an `f32` column materialized between the scan and
+the widening projection keeps its 4-byte layout. Row-group statistics of FLOAT
+columns are stored as doubles, like DOUBLE statistics.
+
+Known differences from DuckDB until `f32` becomes a first-class engine type:
+DuckDB keeps FLOAT arithmetic in single precision (`f + g` on two FLOAT columns
+rounds to float) and prints FLOAT values with float precision (`0.1`), while
+QumirDB computes in `f64` and prints the widened value (`0.10000000149011612`).
