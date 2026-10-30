@@ -1,0 +1,52 @@
+# Decimal arithmetic typing
+
+How `DecimalBinaryValueType` (`qdb/kernel/annotate_type.cpp`) types a binary operator with
+a DECIMAL operand, as of PR #404 (typing of `DECIMAL * DECIMAL`) and PR #406 (its kernel).
+*p* and *s* are precision and scale; *int digits* is `p - s`. `MaxDecimalPrecision` is 38:
+the storage of every decimal is `i128`, which holds 38 decimal digits. An integer operand
+counts as `DECIMAL(w, 0)` with `w` the digits of its SQL type (TINYINT 3, SMALLINT 5,
+INTEGER 10, BIGINT 19); an integer literal is INTEGER when its value fits. A fractional
+literal beside a decimal is a decimal of its own digits (`0.125` is `DECIMAL(3,3)`; more than
+18 digits stay DOUBLE). The same rules type the plan (`AnnotateExprType`) and the kernel
+(`ExpandDecimal`), which then aligns the operands' scales with `qdb_decimal_scale_up`.
+
+| SQL | Operands | Result type | Rule |
+|---|---|---|---|
+| `a + b`, `a - b` | decimal, decimal | `DECIMAL(min(38, max(int digits) + s + 1), s)`, `s = max(s1, s2)` | common scale, the wider integer part, one carry digit |
+| `a + b`, `a - b` | decimal, integer or DOUBLE | `DECIMAL(min(38, p + 1), s)` of the decimal | the other operand is converted to the decimal's scale |
+| `a * b` | decimal, decimal | `DECIMAL(min(38, p1 + p2), s1 + s2)` | the digits of a product add; `s1 + s2 > 38` is a typing error (no DECIMAL type holds it: cast an operand to a smaller scale or to DOUBLE). Past 38 digits the `i128` product can overflow; see below |
+| `a * b` | decimal, integer | `DECIMAL(min(38, p + 1), s)` of the decimal | kernel `qdb_decimal_mul_i64`; the integer is not widened to its `DECIMAL(w, 0)` |
+| `a / b` | decimal, decimal | `DECIMAL(int digits1 + s2 + s, s)`, `s = max(6, s1 + p2 + 1)`; when that precision passes 38: `DECIMAL(38, 38 - (int digits1 + s2))`, and DOUBLE when this scale is below `s1` | integral digits first, then fractional ones (`DecimalDivisionSpec`); a quotient that could not keep the dividend's scale is a DOUBLE. DuckDB types every `decimal / decimal` as DOUBLE |
+| `a / b` | decimal, integer | the decimal's `DECIMAL(p, s)` | integer division of the scaled value (`qdb_decimal_div_i64`) |
+| `a % b` | decimal, decimal or integer | `DECIMAL(min(38, max(int digits) + s), s)`, `s = max(s1, s2)` | common scale, the wider integer part (DuckDB's rule); the result takes the dividend's sign |
+| `a < b`, `a = b`, ... | decimal, decimal or integer or fractional literal | `BOOLEAN` | both sides are scaled to the common scale |
+| any of the above | decimal, non-literal DOUBLE | `DOUBLE` | an approximate operand makes the operation approximate: the decimal is converted like `CAST(... AS DOUBLE)` (except `%`, which has no DOUBLE kernel) |
+| `NULL * a` | bare NULL, decimal | as `INTEGER * a` | a decimal in the NULL's place would double precision and scale |
+
+Zero divisors: `/` and `%` of exact numbers yield NULL (a `NULLIF` guard is added when the
+divisor is not a non-zero literal), so their result is nullable.
+
+## DECIMAL * DECIMAL: the digit cap and DuckDB
+
+The product rule above follows DuckDB 1.5.6 for operands that need 128-bit storage and
+deviates for narrow ones. Observed with `SELECT typeof(a * b)` (DuckDB 1.5.6, 2026-10-30):
+
+| Operands | DuckDB 1.5.6 | qdb | Note |
+|---|---|---|---|
+| `DECIMAL(10,0) * DECIMAL(10,0)` | `DECIMAL(18,0)` | `DECIMAL(20,0)` | both operands fit int64: DuckDB keeps int64 storage and raises `Overflow in multiplication of DECIMAL(18)` when the product does not fit 18 digits |
+| `DECIMAL(15,2) * DECIMAL(15,2)` | `DECIMAL(18,4)` | `DECIMAL(30,4)` | same; TPC-H `l_extendedprice * (1 - l_discount)` is `DECIMAL(18,4)` there and `DECIMAL(31,4)` here, both `DECIMAL(38,4)` after `sum` in DuckDB |
+| `DECIMAL(20,0) * DECIMAL(10,0)` | `DECIMAL(30,0)` | `DECIMAL(30,0)` | one operand already needs 128-bit storage: the digits add |
+| `DECIMAL(18,0) * DECIMAL(19,0)` | `DECIMAL(37,0)` | `DECIMAL(37,0)` | |
+| `DECIMAL(31,4) * DECIMAL(16,2)` | `DECIMAL(38,6)` | `DECIMAL(38,6)` | 47 digits capped at 38; DuckDB raises `Overflow in multiplication of DECIMAL(38)` when the product does not fit |
+| `DECIMAL(38,10) * DECIMAL(5,3)` | `DECIMAL(38,13)` | `DECIMAL(38,13)` | |
+| `DECIMAL(25,20) * DECIMAL(25,20)` | error: needed scale 40 | error: needs scale 40 | no DECIMAL type has scale 40 |
+
+The 18-digit cap is DuckDB's storage decision (an int64 product with an overflow check
+instead of widening to its 128-bit type). qdb computes every decimal in `i128`, so the
+product keeps its true digit count; a declared `DECIMAL(18,4)` whose value has 26 digits
+would be a wrong type here. Only the printed type differs: the scale, and so the printed
+value, is the same `s1 + s2` in both engines.
+
+Overflow of a `DECIMAL(38, s)` product: DuckDB reports a run-time error. qdb has no run-time
+error channel from kernels; the `i128` product wraps, like `+`, `-`, unary `-` and
+`decimal * integer` do today (issue #220 tracks the same gap for scale alignment).
