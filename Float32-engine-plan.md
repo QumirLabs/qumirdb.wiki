@@ -247,3 +247,7 @@ Outside this plan:
 - the type of a UNION of a float with a DECIMAL (PostgreSQL and DuckDB give the float type).
 - the conversion error for an out-of-range `CAST(d AS REAL)`, which needs a run-time error
   channel.
+
+## Measurements
+
+TPC-H SF10 on Parquet `FLOAT`: [TPC-H SF10 on REAL (f32)](TPC-H-SF10-REAL-f32).
