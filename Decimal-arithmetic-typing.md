@@ -3,8 +3,8 @@
 How `DecimalBinaryValueType` (`qdb/kernel/annotate_type.cpp`) types a binary operator with
 a DECIMAL operand, as of PR #404 (typing of `DECIMAL * DECIMAL`), PR #406 (its kernel), PR #429
 (`SUM`) and PR #431 (integer operands).
-*p* and *s* are precision and scale; *int digits* is `p - s`. `MaxDecimalPrecision` is 38:
-the storage of every decimal is `i128`, which holds 38 decimal digits. An integer operand
+*p* and *s* are precision and scale; *int digits* is `p - s`. `MaxDecimalPrecision` is 38,
+the digits of `i128`; how a decimal is stored is in "Storage" below. An integer operand
 counts as `DECIMAL(w, 0)` with `w` the digits of its SQL type (TINYINT 3, SMALLINT 5,
 INTEGER 10, BIGINT 19). A literal beside a decimal is a decimal of its own digits: `100` is
 `DECIMAL(3,0)`, `0.125` is `DECIMAL(3,3)` (a fractional literal of more than 18 digits stays
@@ -30,6 +30,30 @@ DOUBLE). DuckDB types an integer literal as INTEGER instead, so `DECIMAL(5,2) - 
 
 Zero divisors: `/` and `%` of exact numbers yield NULL (a `NULLIF` guard is added when the
 divisor is not a non-zero literal), so their result is nullable.
+
+## Storage
+
+As of PR #434 (with #433 and #435), `DecimalStorageOf` (`qdb/plan/types/decimal.h`) picks
+the integer that holds the unscaled value: a plain `i64` for p <= 18, the 16-byte `BinInt`
+struct around an `i128` for p 19..38. Keys, payload, sort and min/max treat an `i64`
+decimal as the `i64` it is (`PhysicalValueType`); the Parquet scan reads decimal columns
+into their storage itself (`TDecimalColumnScan`). `ExpandDecimal` computes every operation
+in a storage that holds its result:
+
+| SQL | Storage of the computation | Rule |
+|---|---|---|
+| `a + b`, `a - b`, `a % b`, CASE / COALESCE | the result's | operands are converted to the result's spec; an `i64` result uses the `i64` operators |
+| `a < b`, `a = b`, ... | common scale, wider integer part of both sides | a BIGINT side counts 19 digits, so `decimal < bigint` compares in `i128` |
+| `a * b` | the result's | at most 18 digits: `i64` multiply; more: both operands widened to `i128` first |
+| `a / b`, decimal / decimal | `i128` | the dividend is scaled up past both scales; an `i64` result is narrowed back |
+| `a / b`, decimal / integer; `-a` | the operand's | |
+| `SUM(a)` | `i128` | the result is `DECIMAL(38, s)`; an `i64` argument is widened per value |
+| literal | `i64` | a literal has at most 18 digits |
+
+A cast between the storages widens with `qdb_decimal_from_unscaled` and narrows with
+`qdb_decimal64_narrow`; kernels for `i64` decimals are named `qdb_decimal64_*`. A function
+call `ExpandDecimal` does not lower rejects an `i64` decimal argument, which would
+otherwise reach it as the unscaled integer.
 
 ## DECIMAL * DECIMAL: the digit cap and DuckDB
 
