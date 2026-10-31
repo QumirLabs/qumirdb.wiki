@@ -122,6 +122,7 @@ column never reaches a function without its `f32` overload.
   NaN, a struct key mixing `f32` with `i32` and `i64`), `test_join_kernel.cpp`,
   `test_join_key.cpp`, `test_runtime_filter.cpp`.
 - Risk: key struct alignment with mixed widths (the layout contract of #407).
+- Sort: `SortCoreType` (`qdb/kernel/compiler.cpp`) returns f64 and `SortRadixKeyBits` gives 64 for any float, while `MaterializeFixedWidth` gives 4 for `f32`; make them follow the float width.
 
 ### 3. `f32` in sort, aggregate and window kernels
 
