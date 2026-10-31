@@ -130,7 +130,7 @@ q5 4e-10, q7 1e-10, q14 3e-11. q2, q4, q12, q13, q16, q20, q21 are identical; q6
 
 | Adjustment | Reason |
 |---|---|
-| `date + interval 'N' month|year` folded to literal dates | #225 (month/year intervals are 30/365 days; q4 and q14 differ from DuckDB, also on DOUBLE) |
+| `date + interval 'N' month or year` folded to literal dates | #225 (month/year intervals are 30/365 days; q4 and q14 differ from DuckDB, also on DOUBLE) |
 | q11 fraction `0.00001` | the SF1 value `0.0001` returns 0 rows at SF10 on every set (qdb prints a header, DuckDB prints nothing) |
 | Dates normalized in the comparison | #226 (dates print as day numbers in CSV) |
 | q10 compared with `--format "<escape>csv"` | #419 (CSV without quoting is broken) |
