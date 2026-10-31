@@ -52,12 +52,13 @@ where it differs. Rows marked (4) and (6) are done by stages 4 and 6.
 | `f + x`, `f < x` (4) | DOUBLE | DOUBLE: `x` goes through `qdb_decimal_to_f64` | NUMERIC beside REAL is DOUBLE PRECISION | FLOAT |
 | `CASE WHEN c THEN f ELSE 2.5 END`, `coalesce(f, 1)`, `coalesce(f, x)` (4) | DOUBLE | REAL; with a DOUBLE value DOUBLE | the common type: REAL absorbs integers, NUMERIC and fractional literals, also through a CASE chain (`CASE ... THEN f ... THEN 0.1 ELSE n END` is REAL) | |
 | `UNION`: REAL with INTEGER / DOUBLE / DECIMAL (4) | DOUBLE / DOUBLE / `DECIMAL(38,s)` | REAL / DOUBLE / `DECIMAL(38,s)` | the common type; a decimal still wins in qdb, as for DOUBLE (PostgreSQL gives REAL; outside this plan) | REAL with DECIMAL is FLOAT |
-| `abs(f)` | DOUBLE | REAL (stage 5: `f32` overload; until then a kernel compilation error) | `abs(real)` is REAL | |
-| `round(f)` (4) | DOUBLE | DOUBLE | PostgreSQL has `round(double precision)` only | FLOAT |
+| `abs(f)` (5) | DOUBLE | REAL (`f32` overload of `abs`; before stage 5 a kernel compilation error) | `abs(real)` is REAL | |
+| `round(f)` (4) | DOUBLE | DOUBLE | PostgreSQL has `round(double precision)` only; it rounds half to even, qdb half away from zero for DOUBLE and so for REAL (#456) | FLOAT |
 | `round(f, k)`, `f % 2` (4) | DOUBLE | DOUBLE: REAL is widened as beside any other number | no such REAL function or operator in PostgreSQL (an error); qdb has them for DOUBLE | FLOAT |
+| `f % g` (5) | a kernel compilation error | REAL: `f32` overload of `%` (fmod of two REAL values is exact, so narrowing the `f64` result loses nothing) | no such operator in PostgreSQL | FLOAT |
 | `stddev_samp(f)` (4) | DOUBLE | DOUBLE: the argument is widened before it is squared | DOUBLE PRECISION | |
-| `CAST(f AS BIGINT)`, `CAST(f AS INTEGER)` | through `f64`, truncates (#412) | from `f32`, by the DOUBLE rule | rounds half to even (2.5 -> 2, 3.5 -> 4); #411 and #412 fix both widths | |
-| `CAST(f AS DECIMAL(18,10))`, `f` = `0.1` | `0.1000000015` (through `f64`) | `0.1000000000` | the shortest decimal that reads back as the same REAL, then rounded to the scale: `0.10000000000000000000` for `DECIMAL(38,20)` too | `0.09999999980506447872` for `DECIMAL(38,20)` |
+| `CAST(f AS BIGINT)`, `CAST(f AS INTEGER)` (5) | truncates (#412) | rounds half to even, for REAL and DOUBLE alike (`qdb_rint` of the widened value, then Qumir's `cast`); NaN and out-of-range values stay #411 | rounds half to even (2.5 -> 2, 3.5 -> 4, -2.5 -> -2) | same |
+| `CAST(f AS DECIMAL(p,s))`, `f` = `0.1` (5) | `0.1000000015` for `DECIMAL(18,10)` (through `f64`) | `qdb_decimal_from_f32`: `0.1000000000`, `0.10000000000000000000` for `DECIMAL(38,20)` | the REAL is rounded to six significant digits first (`float4_numeric`, printf `%.6g`, ties to even), then to the scale, half away from zero: 16777217 is `16777200`, 123456.789 is `123457`; NaN and infinity are errors | the exact binary value: `0.09999999980506447872` for `DECIMAL(38,20)`, 16777216 stays |
 | `CAST(x AS REAL)` (4) | DOUBLE | through `f64`, then narrowed | PostgreSQL converts directly; a double rounding in the last bit is possible | |
 | `CAST(d AS REAL)`, `d` out of REAL range (4) | DOUBLE value | `inf` | a conversion error ("value out of range: overflow"); qdb has no run-time error channel (as in #411) | a conversion error |
 | `CAST(f AS VARCHAR)` | error (#393) | error naming REAL | #393 | |
@@ -182,16 +183,24 @@ them with (4).
 
 ### 5. REAL functions and casts
 
-- Files: `qdb/modules/qumirdb.oz` (`f32` overload of `abs`; `qdb_decimal_from_f32` from the
-  shortest decimal of the REAL), `qdb/kernel/cast_rules.cpp` (REAL -> DECIMAL by
-  `qdb_decimal_from_f32`; REAL -> integer by the DOUBLE rule; `SqlTypeName` says REAL),
-  `qdb/kernel/annotate_type.cpp` (`NumericPreservingUnaryCall` and function result types),
-  `KernelLibVersion`. `round` and `%` need nothing: REAL is widened as beside any other number.
-- Tests: `float_sql` cases `functions.sql` and `cast.sql` against PostgreSQL (`0.1` to
-  `DECIMAL(18,10)` and `DECIMAL(38,20)`, `abs(f)`, integer casts of `2.5` and `3.5` once #412
-  lands).
-- Risk: the shortest decimal of a REAL has to match PostgreSQL's `float4out`; the PR compares a
-  sweep of values with PostgreSQL.
+- Files: `qdb/modules/qumirdb.oz` (`f32` overloads of `abs` and `%`; `qdb_decimal_from_f32`:
+  the REAL widened to `f64`, rounded to six significant digits and then to the scale in
+  `f64` and `i128` arithmetic; `qdb_rint`), `qdb/kernel/cast_rules.cpp` (REAL -> DECIMAL by
+  `qdb_decimal_from_f32`, a `DECIMAL(p<=18)` target through `qdb_decimal64_narrow_checked`;
+  float -> integer by `qdb_rint`; `SqlTypeName` says REAL), `KernelLibVersion`.
+  `annotate_type.cpp` needs no change: `NumericPreservingUnaryCall` already keeps `f32`.
+  `round(f)`, `round(f, k)` and `f % 2` need nothing: REAL is widened as beside any other number.
+- Digits of the DECIMAL cast: the `f64` arithmetic is exact except for a value below 1e-4 or
+  above 1e15 that lies within 1e-9 of a rounding tie. A sweep of 70 000 REAL values (log-uniform
+  over 1e-9 .. 1e30, and short decimals ending in 5) cast to `DECIMAL(38,0)`, `(38,3)`,
+  `(38,6)`, `(38,30)` and `(18,12)` equals PostgreSQL 18 on every value.
+- Tests: `float_sql` cases `functions.sql` (`abs`), `cast.sql`, `cast_extreme.sql`,
+  `cast_integer.sql` and `cast_nan_error.sql` equal PostgreSQL 18; `functions_widened.sql` and
+  `round_sweep.sql` (30 values, k from -2 to 8) equal DuckDB on the widened values, because
+  PostgreSQL has no such functions. An integer-cast sweep of 30 000 values equals PostgreSQL for
+  REAL and DOUBLE.
+- Not done: `CAST(f AS VARCHAR)` (#393); NaN and out-of-range float -> integer (#411).
+  An error of a DECIMAL cast also hits rows a `WHERE` removes (#293).
 
 ### 6. Parquet FLOAT columns stay `f32`
 
@@ -220,7 +229,7 @@ Each fix covers both float widths; whichever lands first, the other stage copies
 
 | Issue | Topic | Stage that inherits the rule |
 |---|---|---|
-| #411, #412 | `CAST(DOUBLE AS BIGINT)`: NaN, rounding | 5 |
+| #411, #412 | `CAST(DOUBLE AS BIGINT)`: NaN, rounding | 5 (rounding done for both widths; NaN open) |
 | #415 | `ORDER BY` with `-0.0` / `0.0` | 3 |
 | #416 | out-of-range DOUBLE literals | none: a literal is never narrowed to REAL (PostgreSQL) |
 | #417 | `min`/`max` with NaN | 3 |
