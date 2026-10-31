@@ -58,8 +58,7 @@ heap allocation done once per instance (later calls find the capacity). The syst
 such a size with a fresh mapping, so pages are committed on first touch only; measured on macOS:
 18 instances with one call each added about 0.5 MiB of resident memory. N workers reserve N x 128 MiB
 of address space (18 workers about 2.3 GiB virtual). There is no guard page: overflow is a size check
-on call (`Stack overflow in interpreter` exception), and the stack never reallocates. The check is
-not in the `Invoke` result path as an error code, it is an exception that `Invoke` converts to `TError`.
+on call (`Stack overflow in interpreter` exception, which `Invoke` returns as `TError`), and the stack never reallocates.
 
 ## Qumir change (one PR)
 
