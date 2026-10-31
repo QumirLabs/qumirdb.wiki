@@ -58,7 +58,7 @@ where it differs. Rows marked (4) and (6) are done by stages 4 and 6.
 | `f % g` (5) | a kernel compilation error | REAL: `f32` overload of `%` (fmod of two REAL values is exact, so narrowing the `f64` result loses nothing) | no such operator in PostgreSQL | FLOAT |
 | `stddev_samp(f)` (4) | DOUBLE | DOUBLE: the argument is widened before it is squared | DOUBLE PRECISION | |
 | `CAST(f AS BIGINT)`, `CAST(f AS INTEGER)` (5) | truncates (#412) | rounds half to even, for REAL and DOUBLE alike (`qdb_rint` of the widened value, then Qumir's `cast`); NaN and out-of-range values stay #411 | rounds half to even (2.5 -> 2, 3.5 -> 4, -2.5 -> -2) | same |
-| `CAST(f AS DECIMAL(p,s))`, `f` = `0.1` (5) | `0.1000000015` for `DECIMAL(18,10)` (through `f64`) | `qdb_decimal_from_f32`: `0.1000000000`, `0.10000000000000000000` for `DECIMAL(38,20)` | the REAL is rounded to six significant digits first (`float4_numeric`, printf `%.6g`, ties to even), then to the scale, half away from zero: 16777217 is `16777200`, 123456.789 is `123457`; NaN and infinity are errors | the exact binary value: `0.09999999980506447872` for `DECIMAL(38,20)`, 16777216 stays |
+| `CAST(f AS DECIMAL(p,s))`, `f` = `0.1` (5) | `0.1000000015` for `DECIMAL(18,10)` (through `f64`) | `qdb_decimal_from_f32`: `0.1000000000`, `0.10000000000000000000` for `DECIMAL(38,20)` | the REAL is rounded to six significant digits first (`float4_numeric`, printf `%.6g`, ties to even), then to the scale, half away from zero: 16777217 is `16777200`, 123456.789 is `123457`; infinity is an error, NaN becomes numeric NaN (qdb errors on NaN too, deliberately: its DECIMAL has no NaN) | the exact binary value: `0.09999999980506447872` for `DECIMAL(38,20)`, 16777216 stays |
 | `CAST(x AS REAL)` (4) | DOUBLE | through `f64`, then narrowed | PostgreSQL converts directly; a double rounding in the last bit is possible | |
 | `CAST(d AS REAL)`, `d` out of REAL range (4) | DOUBLE value | `inf` | a conversion error ("value out of range: overflow"); qdb has no run-time error channel (as in #411) | a conversion error |
 | `CAST(f AS VARCHAR)` | error (#393) | error naming REAL | #393 | |
@@ -195,7 +195,7 @@ them with (4).
   over 1e-9 .. 1e30, and short decimals ending in 5) cast to `DECIMAL(38,0)`, `(38,3)`,
   `(38,6)`, `(38,30)` and `(18,12)` equals PostgreSQL 18 on every value.
 - Tests: `float_sql` cases `functions.sql` (`abs`), `cast.sql`, `cast_extreme.sql`,
-  `cast_integer.sql` and `cast_nan_error.sql` equal PostgreSQL 18; `functions_widened.sql` and
+  `cast_integer.sql`, `cast_bigint_wide.sql` (REAL beyond the INTEGER range to BIGINT) equal PostgreSQL 18; `cast_nan_error.sql` differs from it on purpose (NaN to DECIMAL is an error in qdb); `functions_widened.sql` and
   `round_sweep.sql` (30 values, k from -2 to 8) equal DuckDB on the widened values, because
   PostgreSQL has no such functions. An integer-cast sweep of 30 000 values equals PostgreSQL for
   REAL and DOUBLE.
