@@ -80,33 +80,34 @@ return an error.
 
 ## Float widths
 
-The engine computes with one float width, `f64`. Parquet FLOAT (32-bit) is a
-storage width only: `WidenFloatColumns` in
-[source.cpp](https://github.com/resetius/qumirdb/blob/master/qdb/io/parquet/source.cpp)
-casts every FLOAT column to `f64` (Arrow `Cast`) when it turns an Arrow batch
-into a row set. Scans and late lookups share this step, so the source schema
-says `f64` and every plan, SQL or `--sexpr`, sees an ordinary direct `f64`
-column: row-group pruning (FLOAT statistics are read as doubles) and late
-materialization work as for DOUBLE. Widening is exact; NaN, ±inf, −0 and
-denormals keep their values. The browser runtime also maps FLOAT to `f64`
-(`browser_parquet.js`).
+A Parquet FLOAT (32-bit) column is read as `f32`: 4 bytes per value, no conversion,
+in the native scan, in the late lookup and in the browser (`browser_parquet.js` maps FLOAT to
+`f32`; hyparquet gives a `Float32Array` for a required column, which is copied as it is). NaN,
+±inf, −0 and denormals keep their bits. DOUBLE stays `f64`.
+
+| Part | FLOAT column `f` |
+|---|---|
+| Scan, late lookup | the Arrow `float32` buffer is the row-set column; the batch is not copied |
+| Column statistics, row-group min/max | read as doubles (an `f32` value widens exactly), as for DOUBLE |
+| Row-group predicate, comparison | exact: the `f32` range is an `f64` range of the same values; a literal beside `f32` operands is rounded to `f32` |
+| Row-group predicate, `+ - *` on two `f32` operands | the `f64` result range is rounded outward to the `f32` grid (`rg_f32_round`) |
+| Keys, sort, aggregates | stages 2 to 3 of the [Float32 engine plan](Float32-engine-plan) |
 
 | SQL on a FLOAT column `f` | QumirDB | DuckDB 1.5.6 | PostgreSQL 18 (`real`) |
 |---|---|---|---|
 | `f = 0.1`, `f <= 0.1`, `f IN (0.1)` | `0.1` is `f64`; the row holding `0.1::FLOAT` does not match, `f > 0.1` matches it | `0.1` is DECIMAL(2,1), cast to FLOAT: the row matches | `0.1` is numeric, compared as double: no match |
 | `f = 16777217` | no match for the row holding 16777216 | INTEGER cast to FLOAT: matches | no match |
 | `f = 1e-1`, `f = 0.1::DOUBLE` | no match | DOUBLE comparison: no match | no match |
-| `f + g` on two FLOAT columns | `f64` (16777216 + 3 = 16777219) | FLOAT (16777220) | `real` |
-| printed value | widened double (`0.10000000149011612`) | float precision (`0.1`) | float precision (`0.1`) |
+| `f + g` on two FLOAT columns | `f32` (16777216 + 3 = 16777220) | FLOAT (16777220) | `real` |
+| printed value | float precision (`0.1`) | float precision (`0.1`) | float precision (`0.1`) |
 
 - QumirDB compares like PostgreSQL. The regtest case
   `parquet_float/literal_compare` records this behaviour.
 - The SQL type is PostgreSQL's REAL (decision of 2026-10-31): `CAST(... AS REAL)`
   is `f32` since stage 4 of the [Float32 engine plan](Float32-engine-plan), with
-  PostgreSQL's result types, so a FLOAT column read as `f32` (stage 6) keeps the
+  PostgreSQL's result types, so a FLOAT column read as `f32` keeps the
   comparisons above. The plan makes REAL a 4-byte `f32` through the engine; it
   replaces the earlier proposal of a logical FLOAT over `f64`.
-- Qumir has `f32` since [#410](https://github.com/resetius/qumirdb/pull/410).
-  Keeping 4-byte columns through the kernels (a first-class `f32`) is future
-  work of [#218](https://github.com/resetius/qumirdb/issues/218); see
-  [Float32 engine plan](Float32-engine-plan).
+- Qumir has `f32` since [#410](https://github.com/resetius/qumirdb/pull/410); the engine keeps
+  4-byte columns end to end since stage 6 of the [Float32 engine plan](Float32-engine-plan)
+  ([#218](https://github.com/resetius/qumirdb/issues/218)).

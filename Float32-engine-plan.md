@@ -38,11 +38,11 @@ Kernel contract:
 
 `f`, `g` are REAL columns, `d` DOUBLE, `n` INTEGER, `x` DECIMAL. "After" is the behaviour
 once all stages are in; the rule column is PostgreSQL's, and the last column lists DuckDB
-where it differs. Rows marked (4) are done by stage 4.
+where it differs. Rows marked (4) and (6) are done by stages 4 and 6.
 
 | SQL | Now (`9d589683`) | After | Rule (PostgreSQL 18) | DuckDB 1.5.6 |
 |---|---|---|---|---|
-| Parquet FLOAT column in a scan or a late lookup | `f64`: the reader widens it, 8 bytes per value | REAL, 4 bytes, no conversion | the column type is the SQL type | |
+| Parquet FLOAT column in a scan or a late lookup (6) | `f64`: the reader widens it, 8 bytes per value | REAL, 4 bytes, no conversion | the column type is the SQL type | |
 | `CAST(e AS REAL)`, `FLOAT4`, `FLOAT(1..24)` (4) | `FLOAT` is `f64`; `REAL`, `FLOAT4` are unknown names | `f32` | `FLOAT`, `FLOAT(25..53)`, `FLOAT8`, `DOUBLE PRECISION` are `f64`; `FLOAT(54)` is an error | plain `FLOAT` is 4 bytes |
 | `f + g`, `f / g`, `-f` (4) | DOUBLE | REAL | REAL operators exist for two REAL operands only | |
 | `f * 2`, `f - n`, `f / 4`, `f / n` (4) | DOUBLE | DOUBLE (16777216 + 3 = 16777219) | beside any other number REAL is widened to DOUBLE PRECISION; typing writes `cast(f, f64)`, since Qumir computes a float with an integer at the float's width | FLOAT (16777220) |
