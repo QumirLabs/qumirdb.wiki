@@ -55,6 +55,27 @@ A cast between the storages widens with `qdb_decimal_from_unscaled` and narrows 
 call `ExpandDecimal` does not lower rejects an `i64` decimal argument, which would
 otherwise reach it as the unscaled integer.
 
+### Reading Parquet decimals
+
+`TDecimalColumnScan` (`qdb/io/parquet/decimal_scan.cpp`) reads every flat DECIMAL column of
+a scan itself; Arrow's FileReader would convert each value to `Decimal128`. It calls
+`parquet::TypedColumnReader::ReadBatch`, which returns the levels and raw values of at most
+one page and here at most 4096 rows per call, and stores each value in the storage of the
+column's precision (`DecimalStorageOf`). A NULL row holds 0 and is cleared in the validity
+bitmap, which is allocated at the first NULL.
+
+| Parquet physical type | `i64` storage (p <= 18) | `i128` storage (p 19..38) | Rule |
+|---|---|---|---|
+| `INT64` | the page decoder writes into the output buffer | widened | no copy after the page decoder; with NULLs the dense values are spread in place from the back |
+| `INT32` | widened from the 4096-row chunk | widened | |
+| `FIXED_LEN_BYTE_ARRAY(L)`, L <= 16 | big-endian decode | big-endian decode | the decoder returns pointers into the page (PLAIN) or its dictionary; L is a template parameter, so a value is one or two loads and a byte swap; L > 8 for p <= 18 is decoded in `i128` and truncated |
+| `BYTE_ARRAY` | big-endian decode | big-endian decode | lengths vary per value: a byte loop |
+
+Before PR #443 the scan used the record reader: `FIXED_LEN_BYTE_ARRAY` and `BYTE_ARRAY`
+values were copied into Arrow `FixedSizeBinaryBuilder`/`BinaryBuilder` chunks first and read
+back one `GetView`/`IsNull` per value, about 10 ns per value more than `INT64` (#403). The
+late lookup (`row_reader.cpp`) still decodes decimals through `Decimal128` (#444).
+
 ## DECIMAL * DECIMAL: the digit cap and DuckDB
 
 The product rule above follows DuckDB 1.5.6 for operands that need 128-bit storage and
