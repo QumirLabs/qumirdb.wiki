@@ -40,19 +40,24 @@ libraries declare no module-level variables, so the module constructor should be
 | Preparation | as now | lower the same fused AST with the kernel frontend options of `KernelRunnerOptions` (`qumirdb.oz`, overloads, no definite assignment, `use qumirdb`), then `TVMCompiler::Prepare(entries)` | once per query; same dedup and fusion; no compilation after preparation |
 | Ownership | slot holds runner + JIT lifetime | slot holds `TModule` + `TVMCompiler` + fused AST storage + external catalog | the program lives while any slot lives |
 | Entry handle | native pointer | `TFunction*` | one handle per `Fns` index |
-| Call | typed native call | `Invoke` on the worker thread's `TInterpreter` (created and `Initialize`d on first use) | one branch per batch call, not per row |
-| Mutable state | native stack | one `TInterpreter` per worker thread, reused for all calls | thread-local instance, no shared interpreter, no lock |
-| Threads and task migration | nothing to pass | nothing to pass: kernels keep no state between calls, so any task can use the instance of the thread it runs on | schedulers and tasks do not change |
-| Cleanup (destroy kernels in processor destructors) | as now | as now | no context needed |
+| Call | typed native call | `Invoke` on the `TInterpreter` held by the calling worker's execution state, passed in explicitly | one branch per batch call, not per row |
+| Mutable state | native stack | a per-worker execution state object that owns one `TInterpreter`; created once per worker thread, `Initialize` once, `Finalize` at worker exit | passed explicitly; `thread_local` and implicit globals are forbidden in the project (`AGENTS.md`), no shared interpreter, no lock |
+| Threads and task migration | nothing to pass | the worker's execution state is passed explicitly through `Execute`; kernels keep no state between calls, so a migrated task uses the state of the worker it runs on | `ITaskNode::Execute` and the processors that call kernels get the state parameter |
+| Cleanup (destroy kernels in processor destructors) | as now | as now | no execution state needed |
 | Errors | compile errors at finalization | `Prepare` errors at finalization | no silent fallback to LLVM |
 | Selection | `--kernel:backend=llvm` (default) | `--kernel:backend=vm` | one engine setting; plan export (wasm) ignores it |
 | Persistent cache | `--jit:cache_dir` | none | VM bytecode cache is out of scope |
 | External modules with LLVM bitcode or native code | supported | rejected at finalization | explicit error |
 
-Why a per-thread instance and not the explicit thread context of the issue plan (stages QDB A and
-QDB B). Owner (2026-10-31): VMs are called per thread, not per task. An entry call keeps no VM state
-after it returns: kernels have no module globals, and task progress lives in host-owned state passed
-as arguments. So a task may run on any worker's instance, and no task or scheduler change is needed.
+Why a per-worker instance and not one per call. Owner (2026-10-31): VMs are called per thread, not per
+task, and `thread_local` is not used. The scheduler worker owns an execution state object (it holds the
+`TInterpreter`) and passes it explicitly down to kernel invocation. Today nothing like it exists:
+`ITaskNode::Execute()` (`qdb/scheduler/state.h`) takes no arguments, the worker loop is in
+`TThreadedScheduler`, and `TRuntimeContext` (`qdb/exec/runtime_context.h`) is shared by the whole query,
+so it must not hold a mutable per-thread VM. Stage 3 therefore adds the per-worker state and passes it
+through `Execute` to the processors that call kernels. An entry call keeps no VM state after it returns
+(kernels have no module globals, task progress lives in host-owned state), so a task may resume on a
+different worker and use that worker's instance.
 Memory: `DoEvalRawAsync` does `Runtime.Stack.reserve(128 MiB)` on a `std::vector<char>`, a plain
 heap allocation done once per instance (later calls find the capacity). The system allocator serves
 such a size with a fresh mapping, so pages are committed on first touch only; measured on macOS:
@@ -81,10 +86,10 @@ The interpreter loop stays as it is: after `Prepare` its lazy-compilation branch
 |---|---|---|---|---|
 | 1 | Prepared VM program and synchronous `Invoke` | QumirLabs/qumir | S | — |
 | 2 | Typed entry calls through `TKernelSlot` (no behaviour change) | QumirLabs/qumirdb | S–M | — |
-| 3 | VM kernel backend and `--kernel:backend` | QumirLabs/qumirdb | M–L | 1 (merged, submodule bump), 2 |
+| 3 | VM kernel backend, per-worker execution state passed through `Execute`, and `--kernel:backend` | QumirLabs/qumirdb | L | 1 (merged, submodule bump), 2 |
 | 4 | Regression tests: `execute` as a backend list | QumirLabs/qumirdb | M | 3 |
 | 5 | Stage timings, VM/LLVM measurements, docs | QumirLabs/qumirdb | S | 4 |
-| 6 | Explicit execution context (only if stage 5 shows a need; per-thread instances already give reuse, so this may shrink to nothing) | QumirLabs/qumirdb | M | 5, owner's decision |
+| 6 | Further execution-context work (the explicit per-worker state is now part of stage 3; this stage keeps only extras that stage 5 shows are needed) | QumirLabs/qumirdb | S–M | 5, owner's decision |
 
 Missing VM instructions or FFI cases found while running suites in stage 3 become separate
 QumirLabs/qumir issues; the affected cases stay `["llvm"]` until they are fixed.
