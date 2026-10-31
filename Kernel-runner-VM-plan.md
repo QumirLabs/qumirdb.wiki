@@ -40,23 +40,26 @@ libraries declare no module-level variables, so the module constructor should be
 | Preparation | as now | lower the same fused AST with the kernel frontend options of `KernelRunnerOptions` (`qumirdb.oz`, overloads, no definite assignment, `use qumirdb`), then `TVMCompiler::Prepare(entries)` | once per query; same dedup and fusion; no compilation after preparation |
 | Ownership | slot holds runner + JIT lifetime | slot holds `TModule` + `TVMCompiler` + fused AST storage + external catalog | the program lives while any slot lives |
 | Entry handle | native pointer | `TFunction*` | one handle per `Fns` index |
-| Call | typed native call | a `TInterpreter` on the host stack: `Initialize`, `Invoke`, `Finalize` | one branch per batch call, not per row |
-| Mutable state | native stack | the per-call instance | no thread-local state, no shared interpreter, no lock |
-| Threads and task migration | nothing to pass | nothing to pass: each call owns its state | schedulers and tasks do not change |
+| Call | typed native call | `Invoke` on the worker thread's `TInterpreter` (created and `Initialize`d on first use) | one branch per batch call, not per row |
+| Mutable state | native stack | one `TInterpreter` per worker thread, reused for all calls | thread-local instance, no shared interpreter, no lock |
+| Threads and task migration | nothing to pass | nothing to pass: kernels keep no state between calls, so any task can use the instance of the thread it runs on | schedulers and tasks do not change |
 | Cleanup (destroy kernels in processor destructors) | as now | as now | no context needed |
 | Errors | compile errors at finalization | `Prepare` errors at finalization | no silent fallback to LLVM |
 | Selection | `--kernel:backend=llvm` (default) | `--kernel:backend=vm` | one engine setting; plan export (wasm) ignores it |
 | Persistent cache | `--jit:cache_dir` | none | VM bytecode cache is out of scope |
 | External modules with LLVM bitcode or native code | supported | rejected at finalization | explicit error |
 
-Why a per-call instance instead of the explicit thread context of the issue plan (stages QDB A and
-QDB B). An entry call keeps no VM state after it returns: kernels have no module globals, and task
-progress lives in host-owned state passed as arguments. So the instance can live exactly for one
-call. This needs no change to `ITaskNode`, the schedulers, the processors or their cleanup. The
-cost is one `TRuntime` per batch call, including the 128 MiB virtual stack reservation in
-`DoEvalRawAsync`. Stage 5 measures it. If it matters, stage 6 adds the explicit execution context
-with one reused instance per worker; the Qumir API of stage 1 already supports that
-(`Initialize` once, `Invoke` many times).
+Why a per-thread instance and not the explicit thread context of the issue plan (stages QDB A and
+QDB B). Owner (2026-10-31): VMs are called per thread, not per task. An entry call keeps no VM state
+after it returns: kernels have no module globals, and task progress lives in host-owned state passed
+as arguments. So a task may run on any worker's instance, and no task or scheduler change is needed.
+Memory: `DoEvalRawAsync` does `Runtime.Stack.reserve(128 MiB)` on a `std::vector<char>`, a plain
+heap allocation done once per instance (later calls find the capacity). The system allocator serves
+such a size with a fresh mapping, so pages are committed on first touch only; measured on macOS:
+18 instances with one call each added about 0.5 MiB of resident memory. N workers reserve N x 128 MiB
+of address space (18 workers about 2.3 GiB virtual). There is no guard page: overflow is a size check
+on call (`Stack overflow in interpreter` exception), and the stack never reallocates. The check is
+not in the `Invoke` result path as an error code, it is an exception that `Invoke` converts to `TError`.
 
 ## Qumir change (one PR)
 
@@ -82,7 +85,7 @@ The interpreter loop stays as it is: after `Prepare` its lazy-compilation branch
 | 3 | VM kernel backend and `--kernel:backend` | QumirLabs/qumirdb | M–L | 1 (merged, submodule bump), 2 |
 | 4 | Regression tests: `execute` as a backend list | QumirLabs/qumirdb | M | 3 |
 | 5 | Stage timings, VM/LLVM measurements, docs | QumirLabs/qumirdb | S | 4 |
-| 6 | Explicit execution context with reused instances (only if stage 5 shows a need) | QumirLabs/qumirdb | L | 5, owner's decision |
+| 6 | Explicit execution context (only if stage 5 shows a need; per-thread instances already give reuse, so this may shrink to nothing) | QumirLabs/qumirdb | M | 5, owner's decision |
 
 Missing VM instructions or FFI cases found while running suites in stage 3 become separate
 QumirLabs/qumir issues; the affected cases stay `["llvm"]` until they are fixed.
@@ -104,7 +107,7 @@ runner keeps its `js` variant and treats a non-empty list as "execute".
 
 ## Open questions
 
-- Accept the per-call instance (stages 1–5) and keep the explicit context (stage 6) conditional on measurements?
+- Per-thread instances are decided (owner, 2026-10-31); stage 6 stays conditional on measurements.
 - Test names: keep the LLVM names (`case_single`) and add `case_vm_single`, or rename all to `case_llvm_single`?
 - Setting name: a new section `--kernel:backend`, or `--jit:backend` next to `--jit:cache_dir`?
 - External `.oz` modules without LLVM bitcode: enable them on the VM in stage 3, or reject every external module at first?
