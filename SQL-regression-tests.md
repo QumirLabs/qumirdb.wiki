@@ -80,6 +80,12 @@ its suite. Default SQL table bindings are merged with case overrides; multiple
 table names can refer to one fixture. Aliases and CTEs follow SQL scope rules.
 A case with no bindings runs once in the `plan` variant and does not execute SQL.
 
+A fixture's `parquet` object may set `"decimal_as_integer": true` (default
+`false`). The generated file then stores a `DECIMAL` column as `INT32` (precision
+up to 9) or `INT64` (up to 18) instead of `FIXED_LEN_BYTE_ARRAY`. A `DECIMAL`
+cell is a string, the column type is `<named DECIMAL [p s]>`, and the fixture
+needs `"stats": "footer"`; the browser runner does not read decimal fixtures yet.
+
 `execute` is a boolean available at both manifest and case scope. It defaults
 to `true`; a case inherits the suite setting unless it supplies its own value.
 For example, a suite can set `"execute": false` and enable one case with
@@ -152,7 +158,7 @@ Schema, nonfloating cells, NULL, and float tags compare exactly. For example,
 remains distinct from positive zero. Stored goldens retain full precision; the
 tolerance applies during comparison, including agreement between canonized
 execution variants. Failure output includes the applied absolute and relative
-tolerances. Decimal/date JSON fixtures are future extensions.
+tolerances. Date JSON fixtures are a future extension.
 
 ## Cost metadata
 
