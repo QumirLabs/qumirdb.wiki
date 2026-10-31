@@ -101,12 +101,11 @@ denormals keep their values. The browser runtime also maps FLOAT to `f64`
 
 - QumirDB compares like PostgreSQL. The regtest case
   `parquet_float/literal_compare` records this behaviour.
-- Following DuckDB needs a FLOAT type in the planner, because after the scan `f`
-  is a plain `f64`. [Float32 engine plan](Float32-engine-plan) makes FLOAT a
-  4-byte `f32` through the engine; it replaces the earlier proposal of a logical
-  FLOAT over `f64`.
-- That also needs DECIMAL literals: QumirDB types `0.1` as `f64`, so it cannot
-  tell `0.1` (FLOAT comparison in DuckDB) from `1e-1` (DOUBLE comparison).
+- The SQL type is PostgreSQL's REAL (decision of 2026-10-31): `CAST(... AS REAL)`
+  is `f32` since stage 4 of the [Float32 engine plan](Float32-engine-plan), with
+  PostgreSQL's result types, so a FLOAT column read as `f32` (stage 6) keeps the
+  comparisons above. The plan makes REAL a 4-byte `f32` through the engine; it
+  replaces the earlier proposal of a logical FLOAT over `f64`.
 - Qumir has `f32` since [#410](https://github.com/resetius/qumirdb/pull/410).
   Keeping 4-byte columns through the kernels (a first-class `f32`) is future
   work of [#218](https://github.com/resetius/qumirdb/issues/218); see

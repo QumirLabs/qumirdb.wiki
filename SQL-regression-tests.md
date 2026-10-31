@@ -133,8 +133,10 @@ allow duplicate column names, as SQL projections do; comparison follows column
 position. Empty and all-NULL tables retain their schema.
 
 Floats use JSON numbers or tags such as `{"$float":"nan"}`, `{"$float":"+inf"}`,
-`{"$float":"-inf"}`, and `{"$float":"-0"}`. Finite `f64` result cells, including
-nullable floats, compare using:
+`{"$float":"-inf"}`, and `{"$float":"-0"}`. An `f32` result cell holds the shortest
+decimal that reads back as the same `f32` (`0.1`, not `0.10000000149011612`), in both the
+native and the browser runner. Finite `f32` and `f64` result cells, including nullable
+floats, compare using:
 
 ```text
 abs(actual - expected) <= abs_tol + rel_tol * max(abs(actual), abs(expected))
