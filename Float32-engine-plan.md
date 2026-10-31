@@ -159,6 +159,7 @@ column never reaches a function without its `f32` overload.
   integer -> FLOAT). The folder reads a float result back from `Eval` text (`std::fixed`, 15
   decimals), so an `f32` fold should take `EvalRaw` and keep the type. Existing goldens must
   not change, apart from the #422 cases.
+- Consistency: after stage 3 `GROUP BY` `min`/`max` of `f32` returns `f64` (`qdb/plan/ops/aggregate.cpp:41`) while window `max` keeps `f32` (`window.cpp:35-45`); DuckDB returns FLOAT for `min`/`max`, so stage 4 must make both surfaces the same (narrow the aggregate result back to `f32`).
 
 ### 5. FLOAT functions and casts
 
