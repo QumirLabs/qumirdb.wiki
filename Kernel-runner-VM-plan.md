@@ -94,6 +94,15 @@ The interpreter loop stays as it is: after `Prepare` its lazy-compilation branch
 Missing VM instructions or FFI cases found while running suites in stage 3 become separate
 QumirLabs/qumir issues; the affected cases stay `["llvm"]` until they are fixed.
 
+## Stage 3 status
+
+| Part | PR | Contents |
+|---|---|---|
+| Per-worker state | #469 | `TExecutionContext` (`qdb/kernel/execution_context.h`), created by each scheduler worker and passed through `ITaskNode::Execute`, code callbacks, ports, processors and dispatch closures to `TKernelSlot::Call`. Destructors that run destroy kernels use a local context. |
+| VM backend | #470 | `[kernel] backend`, `FinalizeKernels(kernels, backend, ...)`, `qdb/kernel/vm_program.*`, VM dispatch in `TKernelSlot::Call`, `TVmFunction` on `Prepare`/`Invoke`, Qumir bump to `7ccb0a5`, `test_kernel_vm`, `test_reg_vm`. |
+
+Decided the simplest way: the VM rejects every query that calls an external module function; stage 3 adds no test_reg variants (naming stays for stage 4). On the VM, 91 of 114 regression suites pass; the rest wait for QumirLabs/qumir#180 (string literal address in `bitcast`), #181 (negative `i8`/`i16`/`i32` zero-extended), #182 (vector call argument, breaks runtime filters) and #183 (an extern exception terminates the process). #179 (bool to integer cast is 1 on the VM, -1 on LLVM) changes no result.
+
 ## Regression manifests (stage 4)
 
 `execute` replaces the boolean, as the issue specifies.
