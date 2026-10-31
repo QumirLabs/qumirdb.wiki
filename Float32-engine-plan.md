@@ -122,12 +122,12 @@ column never reaches a function without its `f32` overload.
   NaN, a struct key mixing `f32` with `i32` and `i64`), `test_join_kernel.cpp`,
   `test_join_key.cpp`, `test_runtime_filter.cpp`.
 - Risk: key struct alignment with mixed widths (the layout contract of #407).
-- Sort: `SortCoreType` (`qdb/kernel/compiler.cpp`) returns f64 and `SortRadixKeyBits` gives 64 for any float, while `MaterializeFixedWidth` gives 4 for `f32`; make them follow the float width.
 
 ### 3. `f32` in sort, aggregate and window kernels
 
 - Files: `qdb/kernel/sort/radix.oz` (`qumir_radix_key(f32)`: sign flip on `u32`),
-  `qdb/kernel/compiler.cpp` (`SortCoreType`, `SortRadixKeyBits` by width),
+  `qdb/kernel/compiler.cpp` (`SortCoreType` and `SortRadixKeyBits` follow the float width: they
+  returned f64 and 64 bits for any float while `MaterializeFixedWidth` gives 4 for `f32`),
   `qdb/kernel/gen.h`, `gen.cpp` (an `f32` argument is widened before the `f64` bitcast: the
   value kind stays one float kind, the reducers do not double),
   `qdb/plan/ops/aggregate.cpp` (`AggregateResultType`: a float argument gives `f64`),
