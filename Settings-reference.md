@@ -125,7 +125,7 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `backend` | `llvm\|vm` | `llvm` | Where generated kernels run: `llvm` (native code from the JIT) or `vm` (the Qumir interpreter, one instance per worker). Plan export ignores it. See [Kernel runner VM plan](Kernel-runner-VM-plan). Added by PR #470, not merged yet. |
+| `backend` | `llvm\|vm` | `llvm` | Where generated kernels run: `llvm` (native code from the JIT) or `vm` (the Qumir interpreter, one instance per worker). Plan export ignores it. Experimental: `vm` may crash the process on queries hitting known Qumir VM gaps (QumirLabs/qumir#180-#182, fixes in qumir#184, #185, #188). See [Kernel runner VM plan](Kernel-runner-VM-plan). Added by PR #470, not merged yet. |
 
 ### [io]
 
