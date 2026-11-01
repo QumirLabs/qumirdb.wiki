@@ -101,7 +101,7 @@ QumirLabs/qumir issues; the affected cases stay `["llvm"]` until they are fixed.
 | Per-worker state | #469 | `TExecutionContext` (`qdb/kernel/execution_context.h`), created by each scheduler worker and passed through `ITaskNode::Execute`, code callbacks, ports, processors and dispatch closures to `TKernelSlot::Call`. Destructors that run destroy kernels use a local context. |
 | VM backend | #470 | `[kernel] backend`, `FinalizeKernels(kernels, backend, ...)`, `qdb/kernel/vm_program.*`, VM dispatch in `TKernelSlot::Call`, `TVmFunction` on `Prepare`/`Invoke`, Qumir bump to `7ccb0a5`, `test_kernel_vm`, `test_reg_vm`. |
 
-Decided the simplest way: the VM rejects every query that calls an external module function; stage 3 adds no test_reg variants (naming stays for stage 4). On the VM, 91 of 114 regression suites pass; the rest wait for QumirLabs/qumir#180 (string literal address in `bitcast`), #181 (negative `i8`/`i16`/`i32` zero-extended), #182 (vector call argument, breaks runtime filters) and #183 (an extern exception terminates the process). #179 (bool to integer cast is 1 on the VM, -1 on LLVM) changes no result.
+Decided the simplest way: the VM rejects every query that calls an external module function; stage 3 adds no test_reg variants (naming stays for stage 4). With Qumir master 61b73ea (fixes #184-#190 for QumirLabs/qumir#179-#183) 110 of 114 regression suites pass on the VM; the rest are external modules (by design) and runtime error texts that the VM prefixes with the function name (QumirLabs/qumir#192). TPC-H SF1: all 22 queries match LLVM; the VM executes 53x slower on the sum (10x to 160x per query) and prepares 8.6x faster than the warm-cache JIT.
 
 ## Regression manifests (stage 4)
 
