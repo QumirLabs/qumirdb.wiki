@@ -8,6 +8,7 @@ Welcome to the qumirdb wiki!
 - [New decorrelation pipeline (in development)](Decorrelation-pipeline) — the new builder in `qdb/plan/build/`, dependent joins and outer references, `--optimizer:decorrelation=new`, status and next steps.
 - [Float32 engine plan](Float32-engine-plan) — REAL (Parquet FLOAT) as a 4-byte `f32` through the engine: SQL rules now and after (PostgreSQL, with DuckDB differences), and six PR stages.
 - [Kernel runner: LLVM and Qumir VM backends (plan)](Kernel-runner-VM-plan) — issue #109: what blocks kernels on the Qumir VM, the minimal Qumir API, per-call VM instances, and six PR stages.
+- [Qumir VM performance on query kernels](Qumir-VM-performance) — TPC-H SF1 profile of the VM backend, measured speedups (register windows, IR passes) and the next steps.
 - [TPC-H SF10 on REAL (f32)](TPC-H-SF10-REAL-f32) — exec time of `float`, `double` and `decimal` data in QumirDB and DuckDB, correctness against DuckDB, the q6 boundary.
 
 ## Implementation and operations
