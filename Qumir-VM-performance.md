@@ -244,10 +244,10 @@ keeps one aligned register buffer per call depth, reused by depth, and switches 
 [`experiment/vm-register-allocation`](https://github.com/QumirLabs/qumir/compare/master...experiment/vm-register-allocation)
 computes liveness, colours a conflict graph into reusable slots and lowers phis with the placement.
 
-The call-frame buffers and the register windows above solve the same problem the same way: the caller's
-registers stay in place and the callee gets a zeroed buffer. The branch keeps addresses stable and counts
-registers toward the stack limit. The windows patch additionally computes argument sizes and kinds at compile
-time; with that part added, the branch is as fast as the windows patch.
+The call-frame buffers and the register windows above solve the same problem: the caller's registers stay in
+place, the callee gets zeroed registers, and return copies nothing. The windows patch also computes argument
+sizes and kinds at compile time; with that part added, the branch is as fast as the windows patch in the table
+below. The design comparison and a later measurement are in "Register windows or per-depth buffers".
 
 | Register file, bytes (prepared functions) | q1: mean / max / `agg_dispatch` | q21: mean / max / `agg_dispatch` |
 |---|---|---|
@@ -272,9 +272,40 @@ time; with that part added, the branch is as fast as the windows patch.
 
 The branches merge without conflicts. VM preparation over the 22 queries: 1.38 s on master, 1.49 s with the IR
 passes, 1.71 s with the passes and register allocation (at most 0.10 s per query). The last row passes the VM
-regression suite like master (1791 of 1805; the 14 failures are the cases the VM suite excludes). Suggested
-order: the IR passes in qdb, the call-frame buffers with the argument-layout commit, register allocation, then
-the submodule bump.
+regression suite like master (1791 of 1805; the 14 failures are the cases the VM suite excludes). 
+
+### Register windows or per-depth buffers
+
+The first version of this page preferred the per-depth buffers because their addresses are stable and they
+count toward the stack limit. Both points also hold for windows over one fixed reservation, so windows are the
+better fit for a register VM.
+
+| Aspect | Per-depth buffers (`experiment/vm-call-frame-register-buffers`) | Windows over one reservation |
+|---|---|---|
+| storage | one aligned heap buffer per call depth, reused by depth, with a vector of descriptors | one reserved block (128 MiB virtual, committed as touched); a frame is a window into it |
+| call / return | pick or grow the depth's buffer, zero the callee's size / switch back | base += aligned caller size, zero the callee's window / restore the caller's base |
+| address stability | stable | stable: the block never moves. Not needed today anyway: no VM instruction keeps the address of a register (`Lea` takes frame or global storage, struct registers point into the frame), and master moved the register file on every call |
+| stack limit | suspended callers' registers count toward `MaxStackSize` | `Top()` counts toward the same limit |
+| arguments | must be copied from the caller's buffer to the callee's | windows can overlap: the caller's outgoing registers become the callee's parameters with no copy, as in Lua's register stack |
+| cache | separate allocation per depth | caller and callee are adjacent; with register allocation a whole call chain fits in a few cache lines |
+| memory | each depth keeps its peak capacity | the sum of active windows; the reservation is virtual |
+| code | descriptor vector, growth per depth | pointer arithmetic, no reallocation; one base field in `TFrame` |
+
+Measured on top of register allocation, with the argument layout and the IR passes in both (TPC-H SF1 sum,
+median of five alternating pairs; outputs equal to master): buffers 21.71 s, windows 21.26 s, so windows are
+about 2 % faster, and faster in each of the five pairs. Both are about twice as fast as master.
+
+Overlapping windows need compiler work. Today the VM copies arguments into the callee's frame variables, and the
+IR reads them back with `Load`. Parameters would have to become registers at fixed offsets of the callee
+window, and register allocation would have to put call arguments into an outgoing area at the end of the
+caller's window. After the IR passes this removes `ArgTmp` (about 10 % of executed instructions), the argument
+vectors, `copyArgsToFrame` and the parameter `Load`s (about 8 %): estimated ×1.15 to ×1.25. A `Call` that copies
+argument registers straight into a callee buffer would remove almost the same work. Overlap saves only the
+remaining two or so word copies per call, so the choice rests on design fit and simplicity rather than speed.
+
+Suggested order: the IR passes in qdb; register windows over a fixed reservation with the argument layout,
+taking over the branch's tests (nested frames, recursion, reset after an exception, stack limit) and its docs
+text; register allocation; the submodule bump; then parameters as registers with overlapping windows.
 
 ## Patches
 
