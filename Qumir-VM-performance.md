@@ -235,6 +235,47 @@ explicit context parameter of the closed #469/#470:
 | Remote frees to a finished task | wait in its return list until teardown (documented) | rare, because published batches are detached |
 | `Detach` is checked only by an assert | an operator that publishes kernel memory without `AdoptKernelOwnedRowSet` would have it freed at teardown while a consumer may still use it | an ASan run of `test_reg` (and of the VM suite) |
 
+## Owner's experiment branches
+
+Two Qumir branches by the owner, measured the same way (TPC-H SF1, median of three, threaded; all outputs equal
+to master):
+[`experiment/vm-call-frame-register-buffers`](https://github.com/QumirLabs/qumir/compare/master...experiment/vm-call-frame-register-buffers)
+keeps one aligned register buffer per call depth, reused by depth, and switches buffers on call and return;
+[`experiment/vm-register-allocation`](https://github.com/QumirLabs/qumir/compare/master...experiment/vm-register-allocation)
+computes liveness, colours a conflict graph into reusable slots and lowers phis with the placement.
+
+The call-frame buffers and the register windows above solve the same problem the same way: the caller's
+registers stay in place and the callee gets a zeroed buffer. The branch keeps addresses stable and counts
+registers toward the stack limit. The windows patch additionally computes argument sizes and kinds at compile
+time; with that part added, the branch is as fast as the windows patch.
+
+| Register file, bytes (prepared functions) | q1: mean / max / `agg_dispatch` | q21: mean / max / `agg_dispatch` |
+|---|---|---|
+| master | 612 / 6088 / 4144 | 431 / 2608 / 1688 |
+| IR passes | 448 / 3568 / 3048 | 365 / 2280 / 1448 |
+| register allocation | 30 / 72 / 40 | 35 / 168 / 40 |
+| IR passes + register allocation | 50 / 304 / 160 | 51 / 232 / 88 |
+
+| Variant | sum, s | vs master | q1, s | q21, s |
+|---|---:|---:|---:|---:|
+| master | 42.16 | — | 5.89 | 4.90 |
+| IR passes | 33.25 | ×1.27 | 4.62 | 4.08 |
+| register allocation | 37.06 | ×1.14 | 3.90 | 4.65 |
+| call-frame buffers | 34.48 | ×1.22 | 3.56 | 4.28 |
+| call-frame buffers + argument layout | 32.33 | ×1.30 | 3.03 | 3.96 |
+| register windows (with argument layout) | 31.90 | ×1.32 | 3.02 | 3.84 |
+| IR passes + register allocation | 27.57 | ×1.53 | 3.19 | 3.59 |
+| IR passes + call-frame buffers | 26.03 | ×1.62 | 2.77 | 3.24 |
+| IR passes + register windows | 23.85 | ×1.77 | 2.30 | 2.91 |
+| IR passes + both branches | 24.66 | ×1.71 | 2.68 | 3.05 |
+| IR passes + both branches + argument layout | 22.56 | ×1.87 | 2.18 | 2.72 |
+
+The branches merge without conflicts. VM preparation over the 22 queries: 1.38 s on master, 1.49 s with the IR
+passes, 1.71 s with the passes and register allocation (at most 0.10 s per query). The last row passes the VM
+regression suite like master (1791 of 1805; the 14 failures are the cases the VM suite excludes). Suggested
+order: the IR passes in qdb, the call-frame buffers with the argument-layout commit, register allocation, then
+the submodule bump.
+
 ## Patches
 
 <details><summary>Qumir: register windows and argument layout (86 lines, applies to 61b73ea)</summary>
