@@ -112,6 +112,33 @@ predicate below it when the probe has at least 1,000,000 rows and the build at m
 `0.6 * probe` rows. `[join] force_runtime_filters = true` bypasses the estimates
 (for measurements).
 
+### Runtime filters across qdbd fragments
+
+When the partitioner puts a filter's build lanes and its probes in different
+fragments, the split cuts the dependency edges between colors into explicit
+tasks ([#560](https://github.com/QumirLabs/qumirdb/pull/560), [#561](https://github.com/QumirLabs/qumirdb/pull/561); in development). Terms: *build
+lane* = a hash shuffle that publishes a partial of filter F; *probe* = a
+`TRuntimeFilterTask` of F; *b*, *p* = fragments (colors).
+
+| Case | Graph after the split | Rule |
+|---|---|---|
+| F has lanes in b and probes in p, b != p | one `runtime-filter-sink` in b (dependency edges from b's lanes of F), one `runtime-filter-source` in p (dependency edges to p's probes of F), one `TFilterPartial` message | one sink/source pair per (F, b, p) |
+| b also probes F | b's lanes deliver into a `TRuntimeFilterExport`, which forwards each partial to b's filter and keeps their merge | the sink sends the merge (`Producers` = b's lanes) once all of b's lanes finished |
+| b does not probe F | the export only merges | b's own filter receives nothing |
+| p has lanes of F too | p's probes wait for p's lanes and for p's sources | p's filter publishes when the `Producers` of its partials reach `ProducerCount` |
+| a dependency edge into a task that is not a runtime filter task | not planned | `Apply` rejects it between colors |
+
+`ProducerCount` stays the join's build-lane count in every fragment: a merged
+partial stands for all lanes it merges. The merge concatenates the exact keys
+and ORs the Bloom fragments (`rf_merge`), so a probe fragment publishes the same
+filter as one process. A lane with no build rows still publishes an empty
+partial, so the sink still sends. The sink is a root of b and keeps b's lanes
+alive; the source is a root of p. Messages that arrive before the fragment's
+graph wait in the compute actor like early chunks; there is no confirm.
+
+`--join:runtime_filters` works in qdbd (default on); before this change the
+daemon turned filters off.
+
 ## Row join table
 
 In master since [`53a6834`](https://github.com/resetius/qumirdb/commit/53a6834f) (#296); the references below
