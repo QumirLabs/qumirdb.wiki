@@ -3,8 +3,8 @@
 Work in progress: PR #589. Issues found by fuzzing carry the `fuzz` label.
 
 The libFuzzer targets in `fuzz/` feed arbitrary bytes to the SQL pipeline of
-`qdb --sql`. An input that the engine rejects with an error is not a finding;
-a crash, a sanitizer report (ASan, UBSan, LeakSanitizer) or a hang is. The
+`qdb --sql`. An input that the engine rejects with a deliberate error (`std::runtime_error`, `TError`) is not a finding;
+a crash, a sanitizer report (ASan, UBSan, LeakSanitizer), a hang or an escaping `std::out_of_range` is (`qdb` and `qdbd` print it as a plain error). The
 scheduler queues and `qdbd` are not fuzzed.
 
 | Target | Stages it runs | Data |
