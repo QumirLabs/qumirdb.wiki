@@ -34,3 +34,37 @@ a wasm32 ABI fallback. Export does not execute the native graph.
   physical graph artifacts therefore refer to kernels emitted by the same
   scheduler lowering. Sort stages take `radixKeys` directly from retained
   kernel metadata. Nothing is lowered or compiled twice.
+
+## Deferred row errors
+
+Introduced in [#615](https://github.com/QumirLabs/qumirdb/pull/615).
+
+A runtime function that fails on a row (integer `abs` of the minimum value,
+`qdb_decimal64_overflow`, `qdb_sql_date` on an invalid string with #603) throws unless the
+running kernel call defers row errors. The rule is in
+[docs/arch/scheduler_runtime.md](https://github.com/resetius/qumirdb/blob/master/docs/arch/scheduler_runtime.md#compiled-kernels).
+Terms: *deferred* means the function records the failure and returns a
+placeholder; *strict* means it throws.
+
+| SQL construct | Kernel and rows it evaluates | Error of a row the operator does not output |
+|---|---|---|
+| Select-list expression | computed project, every row of the batch | deferred, then raised by a strict pass over the selected rows |
+| `CASE WHEN` branch, later `COALESCE` argument | evaluated only when reached | not evaluated |
+| `WHERE` predicate | filter, the rows its input selects | raised (strict); a conjunct does not guard another ([#616](https://github.com/QumirLabs/qumirdb/issues/616)) |
+| Join residual (`ON` beyond the keys) | join, candidate pairs | raised (strict) |
+| Aggregate argument | aggregate update, selected rows | raised (strict) |
+
+- `DeferRowError()` (`qdb/kernel/execution_context.h`) is what a failing runtime
+  function calls; it reads the pinned `TExecutionContext`. Without a pinned
+  context (raw kernel callers in unit tests) errors stay strict.
+- `TRowErrorDeferral` sets `DeferRowErrors` for its scope and reports whether a
+  row failed; `MakeProjectProcess` opens it around the first kernel call.
+- The second, strict pass passes the batch's selection as the project kernel's
+  `__input_selection__`; null evaluates every row, so a batch without a selection
+  re-runs whole and raises the first failing row.
+- The browser runtime mirrors this in `runProject`: `holder.deferRowErrors`,
+  `holder.rowErrorDeferred` and `deferRowError()` in `createQdbEnv`.
+- A new fallible runtime function follows the same pattern in C++ and JS:
+  `if (!DeferRowError()) { throw ...; } return <any value>;`. Its oz callers
+  must stay finite and defined when it returns: `qdb_decimal_from_f32` looped
+  forever on an infinity until it returned right after the overflow call.
