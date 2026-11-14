@@ -4,6 +4,7 @@ Welcome to the qumirdb wiki!
 
 - [Settings reference](Settings-reference) — the ini config: sources and their order, every section and key with its type, default and meaning.
 - [SQL query regression tests](SQL-regression-tests) — suite manifests, table fixtures, statistics, plans, results, and canonization.
+- [Fuzzing](Fuzzing) — the libFuzzer targets of the SQL pipeline, local runs, and the nightly ClusterFuzzLite job with its issue gate (PR #589).
 - [TPC-H decimal data (SF1, SF10)](TPC-H-decimal-data) — the `DECIMAL(15,2)` Parquet variant under `~/Projects/tpch/decimal`, how it was made, and the DuckDB references for it.
 - [New decorrelation pipeline (in development)](Decorrelation-pipeline) — the new builder in `qdb/plan/build/`, dependent joins and outer references, `--optimizer:decorrelation=new`, status and next steps.
 - [Float32 engine plan](Float32-engine-plan) — REAL (Parquet FLOAT) as a 4-byte `f32` through the engine: SQL rules now and after (PostgreSQL, with DuckDB differences), and six PR stages.
