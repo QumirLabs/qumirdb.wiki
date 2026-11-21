@@ -35,6 +35,23 @@ a wasm32 ABI fallback. Export does not execute the native graph.
   scheduler lowering. Sort stages take `radixKeys` directly from retained
   kernel metadata. Nothing is lowered or compiled twice.
 
+## TPDE backend
+
+Added by PR #709, not merged yet. Experimental; not in CI or the tests.
+`--kernel:backend=tpde` compiles the fused program with the TPDE codegen of
+Qumir instead of LLVM: Qumir lowers it, runs its IR passes, emits one ELF object
+with `TTpdeBackend` and links it with ORC/JITLink, as the LLVM path links cached
+objects (QumirLabs/qumir#293). Kernel JIT is several times faster; the code runs slower.
+
+| Topic | Rule |
+|---|---|
+| Platforms | Linux AArch64 and x86-64 with LLVM 22.1 or 23.1, which TPDE's encoder generator needs. macOS fails at configure. |
+| Build | `git submodule update --init --checkout externals/tpde`, then `git -C externals/tpde submodule update --init deps/fadec deps/disarm`, then configure with `-DQDB_ENABLE_TPDE=ON`. The submodule has `update = none`, so `--recursive` and CI skip it. |
+| JIT cache | Off for tpde: the object cache is built on the partitioned LLVM codegen. `--jit:cache_dir` has no effect. |
+| Unsupported construct | The query fails with Qumir's `tpde: unsupported ...` error. No LLVM fallback, not even per function. External modules with LLVM bitcode fail the same way. |
+| Timing | `--timing` prints `JitTpde:` instead of `JitLLVM:`; the benchmark runners parse only `JitLLVM`. |
+| Not covered | Plan export and qdbd ignore the setting (#710). |
+
 ## Deferred row errors
 
 Introduced in [#615](https://github.com/QumirLabs/qumirdb/pull/615).
