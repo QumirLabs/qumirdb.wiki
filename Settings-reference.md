@@ -132,3 +132,12 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `arrow_memory_pool` | `auto\|system\|default\|jemalloc\|mimalloc` | `auto` | Allocator behind parquet reads. |
+
+### [net]
+
+Read by qdbd only.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `poller` | `auto\|epoll\|uring\|kqueue\|poll\|select` | `auto` | Network poller of qdbd; `auto` is the platform default. qdbd rejects a backend this platform lacks. |
+| `envelope_reader` | `v1\|v2` | `v1` | Inbound frame reader of qdbd: `v1` copies each payload into its own buffer; `v2` reads payloads in place from 16 MB chunks (no copy), but row sets hold their chunk while alive. Added by PR #705, not merged yet. |
