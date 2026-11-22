@@ -50,7 +50,8 @@ objects (QumirLabs/qumir#293). Kernel JIT is several times faster; the code runs
 | JIT cache | Off for tpde: the object cache is built on the partitioned LLVM codegen. `--jit:cache_dir` has no effect. |
 | Unsupported construct | The query fails with Qumir's `tpde: unsupported ...` error. No LLVM fallback, not even per function. External modules with LLVM bitcode fail the same way. |
 | Timing | `--timing` prints `JitTpde:` instead of `JitLLVM:`; the benchmark runners parse only `JitLLVM`. |
-| Not covered | Plan export and qdbd ignore the setting (#710). |
+| qdbd | The coordinator compiles the kernel image with `TTpdeBackend`, without the JIT cache; the nodes link it with ORC/JITLink like an LLVM image (PR #714 and QumirLabs/qumir#296, not merged yet). `kernel.backend=vm` fails the query: an image holds native code. |
+| Not covered | Plan export ignores the setting. |
 
 ## Deferred row errors
 
