@@ -68,7 +68,7 @@ Notes:
 ## Which ranking filter takes a partial top-K
 
 How `ApplyWindowTopK`
-([window_top_k.cpp](https://github.com/QumirLabs/qumirdb/blob/ca10ae60/qdb/plan/passes/window_top_k.cpp),
+([window_top_k.cpp](https://github.com/QumirLabs/qumirdb/blob/79455b3a/qdb/plan/passes/window_top_k.cpp),
 PR #749, in review) rewrites a filter over a ranking window. It runs in `OptimizeOne` after
 `ApplyTopSort`, so `PushDownPredicates` has already moved the filter onto the window and the
 conjuncts over PARTITION BY columns below it. Terms:
@@ -77,9 +77,10 @@ conjuncts over PARTITION BY columns below it. Terms:
   accepts only `rank()`; `row_number` comes from a correlated `LIMIT`, which the builder
   plans as `row_number() <= offset + limit AND row_number() > offset`. `dense_rank` has no
   kernel yet; the rule treats it like `rank`.
-- *Rank bound*: a top-level conjunct `r <= K`, `r < K`, `K >= r` or `K > r` of the filter
-  directly above the window, where `r` is an output of that window and `K` folds to a
-  number (`TConstFolder::FoldNumber`: `100`, `2 + 4`).
+- *Rank bound*: a top-level conjunct `r <= K`, `r < K`, `K >= r`, `K > r` or `r = K` of
+  the filter directly above the window, where `r` is an output of that window and `K` folds
+  to a number (`TConstFolder::FoldNumber`: `100`, `2 + 4`). The partial filter repeats the
+  bound over the local rank; for `r = K` it keeps `local <= K`.
 - *Partial top-K*: `filter (<bound over __topk_n__>)` over
   `window partial ... fns=[__topk_n__=<the same function>]`, inserted between the window
   and its input. The window and the original filter stay unchanged above it.
@@ -100,6 +101,7 @@ whole partition, ties broken one of the ways the unrewritten plan may break them
 | SQL construct | Variants | Rule |
 |---|---|---|
 | `SELECT * FROM (SELECT ..., rank() OVER (PARTITION BY p ORDER BY o) AS r FROM t) x WHERE r <= K` | `r < K`, `K >= r`, `K > r`; K a constant expression; `K <= 0` (nothing survives) or above the partition size (everything survives); several PARTITION BY keys, NULL partition or order keys | partial top-K on `rank` |
+| `WHERE r = K` (top row per group with `K = 1`) | `K = r` | partial top-K with `local <= K`; the original filter keeps `r = K` |
 | the same with further conjuncts | `WHERE r <= K AND r > M AND x = 1` | partial top-K from the first rank bound; the other conjuncts stay in the original filter |
 | `rank() OVER (ORDER BY o)` without PARTITION BY | as above | partial top-K per lane before the gather into the single window task |
 | correlated `(SELECT x FROM v WHERE v.a = t.a ORDER BY e LIMIT n OFFSET m)` | ties on `e`, `LIMIT 0`, no ORDER BY | partial top-K on `row_number` |
@@ -111,12 +113,21 @@ whole partition, ties broken one of the ways the unrewritten plan may break them
 | a filter on a non-ranking column | `WHERE x <= 3` | not applied |
 | only a lower bound | `r >= K`, `r > K` | not applied |
 | a disjunction | `r <= K OR x = 1` | not applied: no top-level conjunct bounds `r` |
+| a list or a negation | `r IN (1, 2)` (planned as `qdb_in_list`), `NOT (r > K)` | not applied yet (follow-up): the existing normalization keeps them as a call and a negation |
+| a bound over a CTE | `WITH c AS (SELECT ..., rank() OVER (...) AS r FROM t) SELECT * FROM c WHERE r <= K` | not applied yet (follow-up): the definition is optimized before the consumer's filter reaches it (`ApplyCteReuse`, `PushConsumerPredicatesIntoDefinitions` run after `OptimizeOne`) |
 | a frame clause | `rank() OVER (ORDER BY o ROWS ...)` | ignored: ranking functions ignore the frame, the partial window has none |
 
 Notes:
 
 - The rule does not consult estimates. When the lanes hold few rows per partition, the
-  partial filter drops little and the plan pays one extra lane-parallel sort.
+  partial filter drops little and the plan pays one extra lane-parallel sort: 4M rows,
+  5 partitions, 4 workers, a K that drops nothing took 0.30 s wall and 0.82 s CPU against
+  0.34 s and 0.60 s without the rule (review of PR #749).
+- `window partial` is meaningful only under the filter and window the rule puts above it.
+  Its own rows depend on the lane split: a sexpr plan with a bare `(partial)` window under
+  `(<= r 1)` returned 8 rows with `--scheduler:mode=single` and 31 with 4 workers and
+  5 lanes. The sexpr parser accepts the flag so that an EXPLAIN plan runs again; a second
+  optimization adds no other partial window.
 - With one input lane (`--scheduler:mode=single`, a single scan split) the partial window
   ranks the whole input; the window above then sorts only the survivors.
 - `--optimizer:dump_passes=true` prints the plan after `ApplyWindowTopK`.
