@@ -8,6 +8,7 @@ Welcome to the qumirdb wiki!
 - [TPC-H decimal data (SF1, SF10)](TPC-H-decimal-data) — the `DECIMAL(15,2)` Parquet variant under `~/Projects/tpch/decimal`, how it was made, and the DuckDB references for it.
 - [New decorrelation pipeline (in development)](Decorrelation-pipeline) — the new builder in `qdb/plan/build/`, dependent joins and outer references, `--optimizer:decorrelation=new`, status and next steps.
 - [Float32 engine plan](Float32-engine-plan) — REAL (Parquet FLOAT) as a 4-byte `f32` through the engine: SQL rules now and after (PostgreSQL, with DuckDB differences), and six PR stages.
+- [Window functions: parallelism inside a partition (in development)](Window-parallelism) — issue #324: when the hash scheme by `PARTITION BY` is enough, the range scheme with sampled splitters and carries, what crosses a range boundary per function, and the PR stages.
 - [Kernel runner: LLVM and Qumir VM backends (plan)](Kernel-runner-VM-plan) — issue #109: what blocks kernels on the Qumir VM, the minimal Qumir API, per-call VM instances, and six PR stages.
 - [Qumir VM performance on query kernels](Qumir-VM-performance) — TPC-H SF1 profile of the VM backend, measured speedups (register windows, IR passes) and the next steps.
 - [TPC-H SF10 on REAL (f32)](TPC-H-SF10-REAL-f32) — exec time of `float`, `double` and `decimal` data in QumirDB and DuckDB, correctness against DuckDB, the q6 boundary.

@@ -1,0 +1,170 @@
+# Window functions: parallelism inside a partition (in development)
+
+Issue #324. This page is the design and the stage plan; it changes as the PRs land.
+Source references are for master `c145b302`.
+
+## Terms
+
+- `N`: input lanes of the window operator (the lanes of its child).
+- `P`: window tasks. Both schemes use the join partition count: `[shuffle] partitions`, else
+  `min(N, max(workers / 2, 1))`.
+- `G`: estimated number of window partitions. It is the product of the NDVs of the
+  `PARTITION BY` keys in the statistics of the window input (`Stats_`), capped by the row
+  estimate. It is 1 without `PARTITION BY` and unknown when a key has no NDV.
+- Sort key: the `PARTITION BY` keys (ascending) followed by the `ORDER BY` keys. Peers are rows
+  with an equal sort key.
+- Hash scheme (master): `hash-shuffle by PARTITION BY keys, N->P -> window[P]`. Each task sorts
+  its rows by the sort key and evaluates every function in one kernel call (`qdb_window_run`).
+- Range scheme (new): the input is range-partitioned by the whole sort key into `P` key
+  ranges. Each range task sorts and evaluates its own range. Anything a function needs from
+  rows outside its range reaches the task as a carry.
+- Splitters `s_1 < ... < s_{P-1}`: the sort keys of sampled input rows. Range `j` holds the
+  rows with `s_j <= key < s_{j+1}`, with `s_0 = -inf` and `s_P = +inf`. Every splitter is
+  the key of a real row, so a non-empty range `j >= 1` starts exactly at `s_j`. Rows with
+  equal keys always go to the same range: peers never cross a range boundary.
+- The leading partition of range `j` is the partition of `s_j`.
+- Preceding carry of range `j`: the state of a function over the rows of its leading
+  partition that lie in ranges `< j`. The following carry is the same for the trailing
+  partition and ranges `> j`.
+
+## When the hash scheme is enough
+
+The hash scheme is balanced when there are many partitions and none of them is large. With
+`G` groups hashed into `P` tasks, the largest task gets about
+`G/P + sqrt(2 (G/P) ln P)` groups, which is close to the mean only when `G` is much larger
+than `P`. The hash scheme fails in four cases:
+
+- `G < P`: only `G` tasks get rows. In q67, `i_category` has 11 values (with NULL), and one
+  task sorts a whole category (about 20 s at SF100 on the Mac cluster, with 1 to 4 busy
+  cores out of 16).
+- `G` is a small multiple of `P`: some tasks get two or three times the mean.
+- Skew: one partition holds more than `1/P` of the rows. That partition alone is the
+  critical path, whatever `P` is.
+- No `PARTITION BY`: the input is gathered into one task (`LowerBlocking`).
+
+## Which window takes which scheme
+
+| SQL | Hash scheme | Range scheme | Rule (`[window] range_partition = auto`) |
+|---|---|---|---|
+| `f() OVER (PARTITION BY k ORDER BY o)`, where `f` has a carry | `hash-shuffle by k, N->P -> window[P]` | `window-sample[N] -> sort[1] -> window-route[N] -> window[P]` | Range when `N > 1`, the estimated input has at least `range_min_rows` rows (1,048,576), and `G` is known and `< 16 * P`. Otherwise hash. |
+| `f() OVER (ORDER BY o)` (one partition) | `gather N->1 -> window[1]` | as above | Range when `N > 1` and the input has at least `range_min_rows` rows. Otherwise one task. |
+| `f() OVER (PARTITION BY k)` without `ORDER BY` | hash | as above, with a tiebreak key (stage 3) | Hash until stage 3. |
+| `f` without a carry yet | hash | none | Hash. |
+| `N = 1` | one task | none | One task. |
+
+`range_partition = true` forces the range scheme for every window whose functions all have
+a carry. `range_partition = false` keeps the hash scheme. Planned refinement (stage 4): a
+single key whose histogram repeats a value as a bucket boundary has a value with a frequency
+above `1/P`, which takes the range scheme even when `G` is large.
+
+## The range scheme
+
+```
+child[N] --1:1--> window-sample[N] --rows 1:1--> window-route[N] --rows, gather per range--> window[P]
+                         |                           ^       \--carries, gather per range--/
+                         +--sample gather--> sort[1] +--sorted sample, broadcast--
+```
+
+### Sampling and splitters
+
+- Each `window-sample` lane buffers its input. The window is a pipeline breaker anyway. The
+  lane takes every k-th selected row, so that all lanes together take about `64 * P` rows.
+  It materializes them, sends them to the sample sort and finishes that output. Only then
+  does it forward its rows, so the sample sort never waits on a blocked lane.
+- The sample sort is an ordinary `sort` task over the window's sort key. It broadcasts the
+  sorted sample to every `window-route` lane. Every lane picks the same splitters: rows
+  `floor(i * S / P)`, `i = 1..P-1`, of the `S` sampled rows.
+- Sample sort (Blelloch, Leiserson, Maggs, Plaxton, Smith, Zagha, "A Comparison of Sorting
+  Algorithms for the Connection Machine CM-2", SPAA 1991, doi:10.1145/113379.113380)
+  oversamples so that the largest bucket stays within `(1 + eps)` of the mean with high
+  probability. DeWitt, Naughton and Schneider, "Parallel Sorting on a Shared-Nothing
+  Architecture Using Probabilistic Splitting" (PDIS 1991, pp. 280-291; we found no DOI), use
+  the same idea in a shared-nothing database.
+- Limit: equal splitters leave a range empty, and a run of equal sort keys never splits. A
+  peer group larger than `rows / P` stays a long task.
+
+### Routing and the preceding carry
+
+- A `window-route` lane reads the splitters and then its rows. A binary search over the
+  splitters gives each row its range. The comparator follows the window's sort order: the
+  partition keys ascending, then the order keys with their direction and NULL placement,
+  exactly as the radix sort of `qdb_window_run` orders them. Rows are materialized per range
+  and sent to that range's task.
+- The same pass counts `tail[j]`: the rows of range `j` whose partition key equals the
+  partition key of `s_{j+1}`. After the last row a scan over the splitters turns these counts
+  into the lane's partial carries:
+  `carry[j+1] = tail[j] + (pkey(s_j) = pkey(s_{j+1}) ? carry[j] : 0)`.
+  When two consecutive splitters share a partition, the range between them belongs entirely
+  to that partition.
+- Every lane sends range `j` its partial carry once it has sent all its rows. The task of
+  range `j` reads its rows first and then the `N` partials. Their sum is the number of rows
+  of its leading partition in ranges `< j`.
+- Leis, Kundhikanjana, Kemper, Neumann, "Efficient Processing of Window Functions in
+  Analytical SQL Queries", PVLDB 8(10), 2015, doi:10.14778/2794367.2794375. The paper
+  pre-partitions into hash groups and gives a large group intra-partition parallelism: a
+  parallel sort of the group, then threads that evaluate subranges of it (sections 3.3 and
+  4.1). A thread finds the partition start and the first peer of its subrange by binary
+  search in the shared sorted array (section 4.4, Figure 6). A task-graph plan, which can
+  span processes, has no shared array. Instead, the router computes the same offsets while
+  it routes, and the ranges replace the subranges.
+
+### What crosses a range boundary, by function
+
+| Function | Needs from outside its range | Carry | Stage |
+|---|---|---|---|
+| `row_number()` | rows of the leading partition before the range | preceding count | 1 |
+| `rank()` | the same, because peers never cross a boundary | preceding count | 1 |
+| `dense_rank()` | distinct order keys of the leading partition before the range | Distinct counts do not add across lanes. Options: each range counts its distinct keys, then a second exchange scans the range summaries; or a segment tree of distinct counts (Leis et al., section 4.3.4) | later |
+| `percent_rank()`, `cume_dist()`, `ntile(n)` | the partition size | preceding and following counts | later |
+| `sum`, `count`, `avg`, `max`, `min` over `ROWS` or `RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW` | aggregate of the leading partition before the range | aggregate state: sum and valid count, or max and valid count | 2 |
+| aggregate over `CURRENT ROW AND UNBOUNDED FOLLOWING` | aggregate of the trailing partition after the range | following state | later |
+| aggregate over the whole partition (no `ORDER BY`, or unbounded on both sides) | both sides | preceding and following states. Without `ORDER BY` all rows of a partition are peers, so the splitters need a tiebreak (input lane, row) to split one partition. | 3 |
+| aggregate over `ROWS BETWEEN a PRECEDING AND b FOLLOWING` | `a` rows before the range, `b` rows after it | Halo rows: each router also sends range `j` its last `a` rows below `s_j` and its first `b` rows from `s_{j+1}`. The task keeps the `a` (or `b`) nearest across all lanes. It evaluates halo rows but does not output them, because their key is `< s_j` or `>= s_{j+1}`. Inside the range: prefix sums for invertible aggregates, a segment tree for `min`/`max` (Leis et al., 4.3.4). | later |
+| `RANGE BETWEEN x PRECEDING AND y FOLLOWING` | rows within a value distance | halo rows chosen by key value (binary search in the router) | later |
+| `lag(e, k)`, `lead(e, k)` | `k` rows before or after the range | halo rows | later |
+| `first_value(e)` | first row of the partition | carry of the row with the minimum key | later |
+
+Exec supports only `rank`, `row_number`, running `sum`/`max`, and whole-partition
+`sum`/`avg` today (`BuildWindowPlanData`). The rows marked "later" become relevant when the
+hash scheme gains those functions.
+
+## Lowering and execution
+
+- `LowerWindow` (`qdb/scheduler/lowering/plan_lowerer.cpp`) chooses the scheme by the rule
+  above. The hash branch is unchanged. The range branch builds these connections:
+  `child -1:1-> window-sample`; `window-sample -rows 1:1-> window-route`;
+  `window-sample -sample gather-> sort[1]`; `sort -broadcast-> window-route`;
+  `window-route -gather per range-> window` for the rows; and another gather per range for
+  the carries.
+- One kernel program per window (`window.run.fused`). In the range scheme it gains these
+  entries: `qdb_window_run_carried` (the run with folded carries), `qdb_window_range_route`
+  (range ids and `tail` counts of one batch), `qdb_window_range_carries` (the scan) and
+  `qdb_window_range_gather` (materializes chosen rows: the sample and the per-range
+  batches). `qdb_window_run` keeps its ABI, and the browser runtime calls it.
+- Graph nodes: `TWindowSampleNode` (one input; outputs: rows, sample), `TWindowRouteNode`
+  (inputs: splitters, rows; outputs: `P` row outputs, then `P` carry outputs) and
+  `TWindowRangeNode` (inputs: carries, rows). The sample and route tasks are fan-out tasks:
+  they finish their outputs one at a time. The window range task is a binary blocking task.
+- qdbd: the new nodes are plain-data records. The partitioner cuts their edges like any other
+  gather, broadcast or one-to-one edge. Route outputs do not use the hash-shuffle relay yet,
+  so every cut route edge is its own remote stream.
+
+## Stages (one PR each)
+
+1. Range scheme for `rank()` and `row_number()`, with and without `PARTITION BY`. This
+   covers q67. It adds the sample, route and range tasks, the kernel entries, the
+   `[window] range_partition` and `range_min_rows` settings, and the rule. Tests: the
+   window regression cases run again with `--window:range_partition=true` (new ctest
+   `test_reg_window_range`), plus new cases in the existing suites: few and many
+   partitions, one huge partition, skew, ties and NULLs at range boundaries.
+2. Running aggregates (`sum`, `max` over `UNBOUNDED PRECEDING .. CURRENT ROW`, in `ROWS` and
+   `RANGE` mode): typed preceding carries.
+3. Whole-partition aggregates (`sum`, `avg` without `ORDER BY`): preceding and following
+   carries, and a tiebreak key that splits one partition.
+4. Later: the histogram skew rule, relays for route outputs across qdbd nodes, and the
+   "later" rows of the function table as those functions reach exec.
+
+## Measurements
+
+Kept in the PRs. The q67 SF100 Mac cluster (4 qdbd x 4 workers) and the TPC-DS SF1 window
+queries, alternating before and after.
