@@ -82,6 +82,9 @@ child[N] --1:1--> window-sample[N] --rows 1:1--> window-route[N] --rows, gather 
   the same idea in a shared-nothing database.
 - Limit: equal splitters leave a range empty, and a run of equal sort keys never splits. A
   peer group larger than `rows / P` stays a long task.
+- Limit: the router compares keys with `<`, as the top-sort heap and the sort merge do, so a
+  floating-point NaN in a sort key can land in another range than the radix order puts it
+  (the merge has the same limit, see `float_sql/order_desc.sql`).
 
 ### Routing and the preceding carry
 
@@ -125,8 +128,8 @@ child[N] --1:1--> window-sample[N] --rows 1:1--> window-route[N] --rows, gather 
 | `first_value(e)` | first row of the partition | carry of the row with the minimum key | later |
 
 Exec supports only `rank`, `row_number`, running `sum`/`max`, and whole-partition
-`sum`/`avg` today (`BuildWindowPlanData`). The rows marked "later" become relevant when the
-hash scheme gains those functions.
+`sum`/`avg` today (`BuildWindowPlanData`); SQL binding does not accept `row_number` yet. The
+rows marked "later" become relevant when the hash scheme gains those functions.
 
 ## Lowering and execution
 
@@ -151,7 +154,7 @@ hash scheme gains those functions.
 
 ## Stages (one PR each)
 
-1. Range scheme for `rank()` and `row_number()`, with and without `PARTITION BY`. This
+1. PR #747. Range scheme for `rank()` and `row_number()`, with and without `PARTITION BY`. This
    covers q67. It adds the sample, route and range tasks, the kernel entries, the
    `[window] range_partition` and `range_min_rows` settings, and the rule. Tests: the
    window regression cases run again with `--window:range_partition=true` (new ctest

@@ -92,6 +92,13 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 | `partial_max_groups` | `int, min 1` | `1048576` | Groups at which a partial aggregate emits its table and restarts it empty. |
 | `table` | `auto\|swiss\|row` | `auto` | Hash table of a grouped aggregate task: `auto` starts swiss and moves to the row layout when the table grows past the bound, `swiss` never uses rows, `row` starts in rows. See [Adaptive aggregate hash table](Adaptive-aggregate-hash-table#settings-and-diagnostics). |
 
+### [window]
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `range_partition` | `auto\|true\|false` | `auto` | Partition a window by key ranges of its sort key instead of hashing its `PARTITION BY` keys ([Window-parallelism](Window-parallelism)): `auto` does for a window over several lanes with at least `range_min_rows` estimated input rows and either no `PARTITION BY` or fewer than 16 estimated partitions per window task; `true` and `false` force one scheme. Only windows whose functions all have a carry take key ranges. Added by PR #747, not merged yet. |
+| `range_min_rows` | `int, min 0` | `1048576` | Estimated input rows from which `auto` partitions a window by key ranges. Added by PR #747, not merged yet. |
+
 ### [instrumentation]
 
 | Key | Type | Default | Meaning |
