@@ -160,8 +160,10 @@ rows marked "later" become relevant when the hash scheme gains those functions.
    window regression cases run again with `--window:range_partition=true` (new ctest
    `test_reg_window_range`), plus new cases in the existing suites: few and many
    partitions, one huge partition, skew, ties and NULLs at range boundaries.
-2. Running aggregates (`sum`, `max` over `UNBOUNDED PRECEDING .. CURRENT ROW`, in `ROWS` and
-   `RANGE` mode): typed preceding carries.
+2. PR #748. Running aggregates (`sum`, `max` over `UNBOUNDED PRECEDING .. CURRENT ROW`, in
+   `ROWS` and `RANGE` mode): typed preceding carries. A carry is a row of states (the row
+   count, then the value and count of each running aggregate). A route lane keeps a tails
+   table and a carries table with one row per range (`window_carry.oz`).
 3. Whole-partition aggregates (`sum`, `avg` without `ORDER BY`): preceding and following
    carries, and a tiebreak key that splits one partition.
 4. Later: the histogram skew rule, relays for route outputs across qdbd nodes, and the
@@ -169,5 +171,16 @@ rows marked "later" become relevant when the hash scheme gains those functions.
 
 ## Measurements
 
-Kept in the PRs. The q67 SF100 Mac cluster (4 qdbd x 4 workers) and the TPC-DS SF1 window
-queries, alternating before and after.
+Details are in the PRs (alternating runs, master `c145b302`, Mac M5 Pro shared with other
+agents).
+
+| Query | Master, s | Range scheme, s | PR |
+|---|---|---|---|
+| q67 SF100, 4 qdbd x 4 workers (median of 4) | 38.2 | 30.5 (window tail 17.9 -> 9.8) | #747 |
+| SF10 `rank()` over 11 `i_category` partitions, 28.8M rows | 8.09 | 4.95 | #747 |
+| SF10 `rank()` without `PARTITION BY` | 2.06 | 0.35 | #747 |
+| SF10 running `sum` over 11 partitions | 7.82 | 4.65 | #748 |
+| SF10 running `max` without `PARTITION BY` | 1.70 | 0.31 | #748 |
+| SF10 `rank()` over many partitions (auto keeps hash) | 0.348 | 0.346 | #747 |
+
+TPC-DS window queries at SF1 stay within +-4%: their inputs are below `range_min_rows`.
