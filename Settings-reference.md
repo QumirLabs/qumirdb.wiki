@@ -140,4 +140,4 @@ Read by qdbd only.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `poller` | `auto\|epoll\|uring\|kqueue\|poll\|select` | `auto` | Network poller of qdbd; `auto` is the platform default. qdbd rejects a backend this platform lacks. |
-| `envelope_reader` | `v1\|v2` | `v1` | Inbound frame reader of qdbd: `v1` copies each payload into its own buffer; `v2` reads payloads in place from 16 MB chunks (no copy), but row sets hold their chunk while alive. |
+| `io_threads` | `int, 0..2` | `0` | Threads that run the sockets of qdbd: `0` keeps them on the actor thread; `1` writes and reads on one I/O thread; `2` writes on one and reads on the other. The actors stay on one thread in every mode (PR #743). |
