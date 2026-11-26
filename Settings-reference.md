@@ -147,4 +147,4 @@ Read by qdbd only.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `poller` | `auto\|epoll\|uring\|kqueue\|poll\|select` | `auto` | Network poller of qdbd; `auto` is the platform default. qdbd rejects a backend this platform lacks. |
-| `io_threads` | `int, 0..2` | `0` | Threads that run the sockets of qdbd: `0` keeps them on the actor thread; `1` writes and reads on one I/O thread; `2` writes on one and reads on the other. The actors stay on one thread in every mode (PR #743). |
+| `io_threads` | `int, 0..2` | `0` | Threads that run the sockets of qdbd: `0` keeps them on the actor thread; `1` writes and reads on one I/O thread; `2` writes on one and reads on the other. With `1` or `2`, data chunks are also serialized and parsed on the I/O threads (PR #746). The actors stay on one thread in every mode (PR #743). |
