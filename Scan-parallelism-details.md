@@ -15,7 +15,8 @@ called from `ScanSplits` in
 [plan_lowerer.cpp](https://github.com/QumirLabs/qumirdb/blob/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe/qdb/scheduler/plan_lowerer.cpp),
 master `5c5a48e8`) size each source. Terms:
 
-- *Lane*: one scan task reading a contiguous range of row groups; a source with
+- *Lane*: one scan task reading a contiguous range of row groups (with morsels,
+  PR #772, the lanes share their ranges; see [Morsel scans](#morsel-scans)); a source with
   `N` lanes feeds `N` lanes of the operators above it.
 - `W`: `[scheduler] workers` (default: one per logical CPU, at least one). `G`: the
   row groups left after row-group pruning (`PruneRowGroups`, the row-group
@@ -43,7 +44,7 @@ Notes:
 
 - Splits are contiguous ranges of `ceil(G / N)` row groups, so the actual lane
   count is `ceil(G / ceil(G / N))` and can be below `N`: 59 groups capped at 18
-  give 15 lanes. Uneven row-group sizes still give uneven work.
+  give 15 lanes. With static ranges, uneven row-group sizes give uneven work.
 - Filters and projects keep the lane count of their input; a lane count is
   recomputed only at a shuffle, gather or broadcast.
 - `--verbose` prints `scan split: source=<alias> scan_tasks=auto max_tasks=<cap>
@@ -67,6 +68,45 @@ overrides this count and may choose `N` larger than the input lane counts;
 [Aggregation implementation](Aggregation-implementation#which-aggregate-takes-which-parallel-plan)).
 Scan sizing does not change this rule; size-based join partitioning would need a
 separate estimate of build/probe work and partition memory.
+
+## Morsel scans
+
+Work in progress: PR #772, not merged yet. The idea is in `docs/arch/scan_parallelism.md` of that PR
+(Leis et al., "Morsel-driven parallelism", SIGMOD 2014, doi:10.1145/2588555.2610507).
+
+Terms:
+
+- *Morsel*: a run of consecutive row groups of one split with at least `[scan] morsel_rows` rows
+  (default 262,144, one batch of the Parquet reader, `set_batch_size(1 << 18)`); the last morsel of a split
+  may be shorter. `BuildScanSplits` cuts them from the footer row counts (`TScanSplit::MorselEnds`).
+- *Queue*: `TScanMorselQueue` (`qdb/scheduler/tasks/scan_morsels.h`), one per lowered source in each graph,
+  keyed by `TScanMorselsSpec::Queue` in `TNodeTaskContext::ScanMorselQueues`. `MakeParquetScanTask` adds a lane's
+  morsels while the graph is built; a lane takes the next one with one atomic cursor once the graph runs.
+- `M`: the lanes of the source after row-group pruning.
+
+| Scan | Static ranges (`morsel_rows = 0`) | Morsels (default) | Rule |
+|---|---|---|---|
+| One lane: serial split, `max_tasks = 1`, one row group, the single scheduler's default | the lane reads its split | the same, no queue | nobody to share with |
+| `M >= 2` lanes, row groups of at least `morsel_rows` rows (TPC-H and TPC-DS SF100: 0.2-1M rows) | lane `i` reads range `i` | one row group per morsel; a lane takes the next morsel when it has read the last one | a morsel closes at `morsel_rows` rows |
+| `M >= 2` lanes, small row groups (regression fixtures, files written with small groups) | lane `i` reads range `i` | consecutive groups of a range up to `morsel_rows` rows per morsel | batches stay as large as the reader makes them |
+| qdbd, the lanes of a scan on several nodes | each node's lanes read their ranges | each fragment's queue holds the morsels of its own lanes only | balanced within a node; a node's share stays the static ranges of its lanes |
+| Every row group pruned, or a source without row-group metadata | unchanged | unchanged | no split plan |
+
+Notes:
+
+- The queue is in lane order: the lanes start on neighbouring row groups of the first range and move through
+  the file together, so reads stay sequential.
+- Each morsel opens its own `TParquetSource` (the Arrow reader and the decimal column scans of its row groups):
+  a batch never spans two morsels. Row locators for late materialization come from the morsel's row groups;
+  the late lookup sorts locators and does not depend on which lane read a row.
+- Row-group pruning runs at lowering, before the cut, so a pruned group is in no morsel. Runtime filters probe
+  rows above the scan and are not affected by which lane reads them.
+- `--verbose` prints `morsels=<K>` at the end of every `scan split:` line.
+- Not done: stealing between nodes. Every qdbd node reads the same path, so a stolen morsel would be a local
+  read on the thief; only the assignment would cross the network. One option is a dispenser that keeps the tail
+  of every node's morsels and hands it to the fragment whose queue runs dry first, with one morsel per lane
+  fetched ahead to hide the round trip. Without shared or replicated storage stealing means shipping rows, and
+  cutting the static ranges by rows instead of by group count is the cheaper way to even out the node shares.
 
 ## DuckDB comparison
 
@@ -108,7 +148,5 @@ partition. See
 and
 [JoinHashTable::SetRepartitionRadixBits](https://github.com/duckdb/duckdb/blob/044a04a7cd39e6e8235f756597ae42dde084e5e5/src/execution/join_hashtable.cpp).
 
-Dynamic row-group assignment is a separate possible improvement for qdb. It
-would help balance row-group work while keeping scan and shuffle lane counts
-bounded. The current automatic mode keeps static ranges and chooses their
-count from source size and downstream join fan-in.
+PR #772 assigns row groups dynamically inside a node as well (see [Morsel scans](#morsel-scans)) and keeps
+choosing the lane count from source size and downstream join fan-in.
