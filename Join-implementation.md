@@ -129,12 +129,11 @@ Costs (`ChooseKeylessInnerJoin`, `planner_helpers.cpp`):
 |---|---|---|
 | broadcast right (the default) | left, `nL` | `P / nL + w * cR * R * nL` |
 | broadcast left | right, `nR` | `P / nR + w * cL * L * nR` |
-| gather both | one | `P + w * (cL * L + cR * R)` |
 
 | SQL | Variants | Rule |
 |---|---|---|
 | `a JOIN b ON a.k = b.k` and every other join with equi-keys | all types | no broadcast: a hash shuffle of both inputs on the keys (one task when both inputs are on one lane); a broadcast hash join for a tiny side is not implemented |
-| `a CROSS JOIN b`, `a JOIN b ON a.x < b.y` | inner, both estimates above zero | the cheapest of the three placements above, if its cost is below `g` times that of "broadcast right"; otherwise broadcast right |
+| `a CROSS JOIN b`, `a JOIN b ON a.x < b.y` | inner, both estimates above zero | broadcast left if its cost is below `g` times that of "broadcast right"; otherwise broadcast right |
 | the same | inner, an estimate missing or zero | broadcast right, the left input keeps its lanes |
 | `a LEFT JOIN b ON a.x < b.y`, `WHERE EXISTS (... non-equality ...)`, `NOT EXISTS` | left, left semi, left anti | broadcast right, left lanes; not swappable: whether a left row matches (is padded, kept, dropped) needs the whole right input |
 | `a RIGHT JOIN b ON a.x < b.y`, `a FULL JOIN b ON ...` | right, full | the left input is gathered to one lane and the right one broadcast to it: a right row is unmatched only if no row of the whole left input matches it. Right could mirror Left (stream right, broadcast left); not implemented |
