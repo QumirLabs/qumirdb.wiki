@@ -80,7 +80,7 @@ master `5c5a48e8`) expand each join. Terms:
 | `a RIGHT JOIN b ON a.k = b.k` | no estimates | `R <= L`, a residual or a runtime filter: build right (preserved) | `L < R`: build left (null-supplying) | mirror of LEFT |
 | `a FULL JOIN b ON a.k = b.k` | always | never | never | FULL preserves both inputs, so neither can be dropped while streaming |
 | `WHERE EXISTS (SELECT ... WHERE b.k = a.k)`, `a.k IN (SELECT b.k ...)` (LeftSemi); `NOT EXISTS` (LeftAnti) | neither input 10x smaller: the left rows and the distinct right keys are stored | right 10x smaller, or a runtime filter: build the key-only right table; a residual: build left | left 10x smaller: build left, mark matched rows, emit the marked (SEMI) or unmarked (ANTI) ones at the end | margin `JoinAsymmetryRatio`; the right (key) side wins a tie |
-| `a CROSS JOIN b`, `a JOIN b ON a.x < b.y` (no equi keys) | — | — | — | `LowerCrossJoin`: a nested loop; the right input is gathered to one lane and broadcast to every left lane (RIGHT/FULL gather the left input to one lane too); an inner residual is a filter after the product, other types check it in the kernel |
+| `a CROSS JOIN b`, `a JOIN b ON a.x < b.y` (no equi keys) | — | — | — | nested loop, no hash table; which input is broadcast is chosen by cost, see [Joins without equi-keys](#joins-without-equi-keys-placement) below |
 
 Notes:
 
@@ -97,6 +97,54 @@ Notes:
   `join [symmetric hash, JIT probe+insert]` for each join.
 - `[join] row_probe_hold_bytes` (16 MiB): probe bytes one row join task may hold
   while its table is built; 0 disables the hold.
+
+### Joins without equi-keys: placement
+
+`LowerCrossJoin` runs a nested loop (`TCrossJoinProcessor`) on a *streamed* input
+and a *broadcast* input. The broadcast input is gathered to one lane, buffered
+whole and replicated to every lane of the streamed input; each streamed lane joins
+its rows with all of it. Terms:
+
+- `L`, `R`: estimated rows (`Stats_->RowCount`) of the left and right input; `cL`,
+  `cR`: their column counts; `nL`, `nR`: their lane counts (`OutputLanes`). A cell is
+  one value of one row (strings count as one cell).
+- `P = L * R * (cL + cR)`: cells the kernel materializes. Every pair is emitted
+  before a residual filters it, so a residual does not change `P`, and the output
+  is the same for every placement: it enters only through the lanes that
+  materialize it.
+- `w = KeylessBroadcastCellCost = 2`: cost of replicating one cell to one receiving
+  lane, in units of one materialized cell; the copy crosses a connection and, in a
+  cluster, a node boundary.
+- `g = KeylessMinGain = 0.8`: a placement replaces the default only when its cost is
+  at most `g` times the default's; estimates are rough, so a close call keeps today's plan.
+
+Costs (`ChooseKeylessInnerJoin`, `planner_helpers.cpp`):
+
+| Placement | Streamed lanes | Cost |
+|---|---|---|
+| broadcast right (the default) | left, `nL` | `P / nL + w * cR * R * nL` |
+| broadcast left | right, `nR` | `P / nR + w * cL * L * nR` |
+| gather both | one | `P + w * (cL * L + cR * R)` |
+
+| SQL | Variants | Rule |
+|---|---|---|
+| `a JOIN b ON a.k = b.k` and every other join with equi-keys | all types | no broadcast: a hash shuffle of both inputs on the keys (one task when both inputs are on one lane); a broadcast hash join for a tiny side is not implemented |
+| `a CROSS JOIN b`, `a JOIN b ON a.x < b.y` | inner, both estimates above zero | the cheapest of the three placements above, if its cost is at most `g` times that of "broadcast right"; otherwise broadcast right |
+| the same | inner, an estimate missing or zero | broadcast right, the left input keeps its lanes |
+| `a LEFT JOIN b ON a.x < b.y`, `WHERE EXISTS (... non-equality ...)`, `NOT EXISTS` | left, left semi, left anti | broadcast right, left lanes; not swappable: whether a left row matches (is padded, kept, dropped) needs the whole right input |
+| `a RIGHT JOIN b ON a.x < b.y`, `a FULL JOIN b ON ...` | right, full | the left input is gathered to one lane and the right one broadcast to it: a right row is unmatched only if no row of the whole left input matches it. Right could mirror Left (stream right, broadcast left); not implemented |
+
+Notes:
+
+- The output columns stay left then right whatever is broadcast; the kernel emits
+  `(left_id, right_id)` pairs in both modes (`xj_emit` streams the left input,
+  `xj_emit_right`, dispatch op 3, the right one; the node field is `StreamRight`).
+- The browser runtime always streams the left input.
+- There is no round-robin connection, so a streamed input with few lanes (the
+  scan has few row groups) is not repartitioned; the cost counts its lanes as they are.
+- Example: q08 (TPC-DS SF100) joined a 19-row input on 2 lanes with an 8M-row one
+  on 128 lanes; "broadcast right" costs `P / 2` and "broadcast left" `P / 128`, so
+  the left input is broadcast (2.7 s to 1.1 s on four local `qdbd`).
 
 Runtime filter selection (`ChooseRuntimeFilter`): only inner, LeftSemi without a
 residual, and LEFT outer joins (a LEFT join publishes from its left input only, a
