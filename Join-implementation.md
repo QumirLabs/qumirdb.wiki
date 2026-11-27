@@ -106,17 +106,22 @@ whole and replicated to every lane of the streamed input; each streamed lane joi
 its rows with all of it. Terms:
 
 - `L`, `R`: estimated rows (`Stats_->RowCount`) of the left and right input; `cL`,
-  `cR`: their column counts; `nL`, `nR`: their lane counts (`OutputLanes`). A cell is
-  one value of one row (strings count as one cell).
+  `cR`: their column counts plus one (a row costs at least one cell, so an input
+  without columns, as under `count(*)`, still has work); `nL`, `nR`: their lane
+  counts (`OutputLanes`). A cell is one value of one row (strings count as one cell).
 - `P = L * R * (cL + cR)`: cells the kernel materializes. Every pair is emitted
   before a residual filters it, so a residual does not change `P`, and the output
   is the same for every placement: it enters only through the lanes that
   materialize it.
 - `w = KeylessBroadcastCellCost = 2`: cost of replicating one cell to one receiving
-  lane, in units of one materialized cell; the copy crosses a connection and, in a
-  cluster, a node boundary.
-- `g = KeylessMinGain = 0.8`: a placement replaces the default only when its cost is
-  at most `g` times the default's; estimates are rough, so a close call keeps today's plan.
+  lane, in units of one materialized cell.
+- `g = KeylessMaxCostRatio = 0.8`: a placement replaces the default only when its
+  cost is below `g` times the default's, so a tie or a close call keeps today's plan;
+  estimates are rough.
+- The model counts lanes, not workers or nodes: `P / n` treats every lane as
+  parallel, and the replication term charges every receiving lane, although inside
+  one node `TBroadcastConnection` shares one rowset between local lanes and only
+  remote lanes get a copy.
 
 Costs (`ChooseKeylessInnerJoin`, `planner_helpers.cpp`):
 
@@ -129,7 +134,7 @@ Costs (`ChooseKeylessInnerJoin`, `planner_helpers.cpp`):
 | SQL | Variants | Rule |
 |---|---|---|
 | `a JOIN b ON a.k = b.k` and every other join with equi-keys | all types | no broadcast: a hash shuffle of both inputs on the keys (one task when both inputs are on one lane); a broadcast hash join for a tiny side is not implemented |
-| `a CROSS JOIN b`, `a JOIN b ON a.x < b.y` | inner, both estimates above zero | the cheapest of the three placements above, if its cost is at most `g` times that of "broadcast right"; otherwise broadcast right |
+| `a CROSS JOIN b`, `a JOIN b ON a.x < b.y` | inner, both estimates above zero | the cheapest of the three placements above, if its cost is below `g` times that of "broadcast right"; otherwise broadcast right |
 | the same | inner, an estimate missing or zero | broadcast right, the left input keeps its lanes |
 | `a LEFT JOIN b ON a.x < b.y`, `WHERE EXISTS (... non-equality ...)`, `NOT EXISTS` | left, left semi, left anti | broadcast right, left lanes; not swappable: whether a left row matches (is padded, kept, dropped) needs the whole right input |
 | `a RIGHT JOIN b ON a.x < b.y`, `a FULL JOIN b ON ...` | right, full | the left input is gathered to one lane and the right one broadcast to it: a right row is unmatched only if no row of the whole left input matches it. Right could mirror Left (stream right, broadcast left); not implemented |
