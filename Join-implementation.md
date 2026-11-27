@@ -191,6 +191,62 @@ graph wait in the compute actor like early chunks; there is no confirm.
 `--join:runtime_filters` works in qdbd (default on); before this change the
 daemon turned filters off.
 
+### Runtime filter publication and the probe wait
+
+A probe of filter F reads no rows until F is published, so the time from the build's input end
+to the publication sits on the critical path of every query with a filter. Terms: *lane* = a
+build-side hash shuffle of F that adds the join-key hash of each build row to its own partial
+(`rf_build`); *probe* = a `TRuntimeFilterTask` of F, usually right above the probe scan; *cap* =
+`MaxKeys`, 16,384 distinct hashes, the most an exact filter holds; *Bloom bytes* = the size
+`ChooseRuntimeBloomBytes` fixes at lowering, 1.5 bytes per estimated build row, rounded up to a power of two,
+within `[min(2 MiB, max), max]` where `max = bit_floor(128 MiB / (lanes + 1))` (1 MiB at 119 lanes, see
+[#232](https://github.com/QumirLabs/qumirdb/issues/232)).
+
+What a lane's partial holds at its input end:
+
+| Lane's selected rows | Partial | Rule |
+|---|---|---|
+| fewer than 2 x cap | every hash, repeats included | no compaction before 2 x cap rows |
+| 2 x cap or more, at most cap distinct | the distinct hashes | one radix sort-unique at 2 x cap rows, a swiss set after it |
+| more than cap distinct | the Bloom words | the distinct hashes move into the Bloom, later rows go straight there |
+| more than cap distinct, Bloom bytes 0 | an overflow flag, no words | the published filter passes every key |
+
+Publication (`rf_publish`), run by the producer that delivers the last partial: a build lane, or
+the `runtime-filter-source` of the last remote fragment:
+
+| Partials | Exact table | Bloom | Rule |
+|---|---|---|---|
+| hashes only, at most cap distinct in total | the distinct hashes, linear probing | - | distinct hashes are counted in a swiss set of `2 x (cap + 1)` slots at most |
+| hashes only, more than cap distinct | - | every hash of every partial | the count stops at the first distinct hash over the cap; every hash then goes to the Bloom |
+| at least one Bloom fragment | - | one fragment is the storage, the others are OR-ed in, then every hash is added | no count |
+| an overflow flag without words, or fragments of different sizes | pass all | pass all | a contribution is missing |
+| 90% of the Bloom bits or more set | - | pass all (`BloomDisabled`) | the false-positive rate nears 50% |
+
+The merge is linear in the hashes it receives. Before [#773](https://github.com/QumirLabs/qumirdb/pull/773) it sorted all hashes to count the
+distinct ones. A plan of width 128 has lanes below 2 x cap rows, so on 4 local `qdbd` x 4 TPC-H q12
+SF100 merged 3.1M raw hashes in 0.26-0.34 s per node, and the `orders` scan started 0.14-0.49 s
+after the `lineitem` scan ended. With the capped count the merge takes 8-12 ms and the `orders` scan
+starts 0.03-0.05 s after it (q20: 36-43 ms to 2-7 ms).
+In that q12 plan the filter does not pay off anyway: 3.1M keys saturate its 1 MiB Bloom and it
+is disabled ([#232](https://github.com/QumirLabs/qumirdb/issues/232)).
+
+The probe and the scan below it while F is not published:
+
+| State of F | Probe | Scan below the probe | Rule |
+|---|---|---|---|
+| not published | NEED_DATA; it wakes F's lanes over its dependency edges | not scheduled: nothing asks for its rows | the rows wait for the complete filter |
+| published | probes each batch and drops the rejected rows | runs | - |
+| published as pass all | passes the batches unchanged | runs | - |
+| a lane is abandoned before its partial | the fragment's sink sends pass all | runs | passing every key is always correct |
+
+Why the probe waits for the complete filter (idle-phase study 2026-11-27, item 3):
+
+| Option | Effect | Verdict |
+|---|---|---|
+| start the probe without F and apply F from its publication on | the rows read early cross the shuffle unfiltered; before its build ends a join task takes at most `[join] row_probe_hold_bytes` (16 MiB) of probe rows with the row table and none with the vector table, then the scan blocks on full queues; on a busy node the early scan takes workers from the build, and a selective filter is lost on every early row | not taken |
+| probe with the partials that arrived so far, or with the local lanes' merge | rejects keys of lanes not merged yet: wrong results, since a filter may prune only when it holds every build key | incorrect |
+| make the merge cheap | the wait is the build's input end, the transfer of the partials and a linear merge | taken |
+
 ## Row join table
 
 In master since [`53a6834`](https://github.com/resetius/qumirdb/commit/53a6834f) (#296); the references below
