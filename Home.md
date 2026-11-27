@@ -21,6 +21,7 @@ Detailed formats, settings, source references, and operational recipes live here
 - [Optimizer implementation and diagnostics](Optimizer-implementation)
 - [Aggregation implementation](Aggregation-implementation)
 - [Join implementation](Join-implementation)
+- [Sort implementation](Sort-implementation) — the radix sort of row ids: which sort each key type takes and its work slots, key arrays, skipped passes, NULL placement, and the float order of the comparators.
 - [QumirDB hash join speedup](Local-join-speedup) — the salted pointer join table: before and after, the Q18 and q74 investigations, hash bits and JIT inlining.
 - [An adaptive hash table for GROUP BY](Adaptive-aggregate-hash-table) — the row layout for large aggregates, chosen from estimates and at rehash: the problem, the measurements, the algorithm and the results.
 - [Kernel compilation details](Kernel-compilation-details)

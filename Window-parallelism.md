@@ -82,9 +82,8 @@ child[N] --1:1--> window-sample[N] --rows 1:1--> window-route[N] --rows, gather 
   the same idea in a shared-nothing database.
 - Limit: equal splitters leave a range empty, and a run of equal sort keys never splits. A
   peer group larger than `rows / P` stays a long task.
-- Limit: the router compares keys with `<`, as the top-sort heap and the sort merge do, so a
-  floating-point NaN in a sort key can land in another range than the radix order puts it
-  (the merge has the same limit, see `float_sql/order_desc.sql`).
+- The router orders floats as the radix sort does: NaN above every number, `-0` equal to `+0`
+  (PR #755, [Sort implementation](Sort-implementation)).
 
 ### Routing and the preceding carry
 
