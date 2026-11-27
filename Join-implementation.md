@@ -222,8 +222,8 @@ the `runtime-filter-source` of the last remote fragment:
 | an overflow flag without words, or fragments of different sizes | pass all | pass all | a contribution is missing |
 | 90% of the Bloom bits or more set | - | pass all (`BloomDisabled`) | the false-positive rate nears 50% |
 
-The merge is linear in the hashes it receives. Before [#773](https://github.com/QumirLabs/qumirdb/pull/773) it sorted all hashes to count the
-distinct ones. A plan of width 128 has lanes below 2 x cap rows, so on 4 local `qdbd` x 4 TPC-H q12
+The merge is one pass over the hashes, in memory bounded by the cap. Before [#773](https://github.com/QumirLabs/qumirdb/pull/773) it radix-sorted all hashes (eight
+scatter passes, 24 bytes per hash) to count the distinct ones. A plan of width 128 has lanes below 2 x cap rows, so on 4 local `qdbd` x 4 TPC-H q12
 SF100 merged 3.1M raw hashes in 0.26-0.34 s per node, and the `orders` scan started 0.14-0.49 s
 after the `lineitem` scan ended. With the capped count the merge takes 8-12 ms and the `orders` scan
 starts 0.03-0.05 s after it (q20: 36-43 ms to 2-7 ms).
@@ -245,7 +245,7 @@ Why the probe waits for the complete filter (idle-phase study 2026-11-27, item 3
 |---|---|---|
 | start the probe without F and apply F from its publication on | the rows read early cross the shuffle unfiltered; before its build ends a join task takes at most `[join] row_probe_hold_bytes` (16 MiB) of probe rows with the row table and none with the vector table, then the scan blocks on full queues; on a busy node the early scan takes workers from the build, and a selective filter is lost on every early row | not taken |
 | probe with the partials that arrived so far, or with the local lanes' merge | rejects keys of lanes not merged yet: wrong results, since a filter may prune only when it holds every build key | incorrect |
-| make the merge cheap | the wait is the build's input end, the transfer of the partials and a linear merge | taken |
+| make the merge cheap | the wait is the build's input end, the transfer of the partials and a one-pass merge | taken |
 
 ## Row join table
 
