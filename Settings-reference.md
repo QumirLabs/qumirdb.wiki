@@ -128,6 +128,7 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `cache_dir` | `string` | (empty) | Persistent cache of compiled kernel dependencies; empty disables it. |
+| `perf` | `bool` | `false` | Write perf jitdump records of the linked kernels (Linux only) to `$JITDUMPDIR/.debug/jit`, else `~/.debug/jit`, for `perf inject --jit`. qdbd reads it at start for its compute actors. Until QumirLabs/qumir#323 is pinned, every JIT opens its own jitdump and qdbd can crash with it on (#779). Added by PR #781, not merged yet. |
 
 ### [kernel]
 
