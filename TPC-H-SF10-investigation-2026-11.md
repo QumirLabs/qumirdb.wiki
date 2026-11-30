@@ -1,4 +1,14 @@
-Working notes from the owner's `optimizer-experiments` branch; the code changes were split into PRs. PR numbers: TBD.
+Working notes from the owner's `optimizer-experiments` branch; the code changes were split into PRs:
+
+- #793: semi-join filters from either side (Q4);
+- #794: left-build filters for residual semi and anti joins (Q21), stacked on #793;
+- #798: CBO uses implied equalities for connectivity (Q5, Q9);
+- #792: aggregate on join partitions (Q13);
+- #795: partial sums over adjacent keys (Q18), stacked on #792;
+- #796: count before an outer join (Q13);
+- #797: LIKE skip after `%` (Q13, Q16).
+
+Ideas without code: #789, #790, #791.
 
 # TPC-H SF10 execution gap: QumirDB and DuckDB
 
