@@ -106,6 +106,7 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 |---|---|---|---|
 | `operators` | `true\|false` | `false` | Report per-operator statistics to stderr. |
 | `row_group_predicate` | `true\|false` | `false` | Report row group predicate decisions to stderr. |
+| `actor_handlers` | `true\|false` | `false` | qdbd only: every 5 s, report to stderr how long the handlers of each kind of actor have run, by message: count, longest run, and counts up to 0.1, 1, 10, 50, 100 and 1000 ms and above. The teardown on `TPoison` counts as the `TPoison` handler (message id 1). Added by PR #803, not merged yet. |
 
 ### [late_materialization]
 
