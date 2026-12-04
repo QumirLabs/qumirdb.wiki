@@ -150,4 +150,12 @@ Read by qdbd only.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `poller` | `auto\|epoll\|uring\|kqueue\|poll\|select` | `auto` | Network poller of qdbd; `auto` is the platform default. qdbd rejects a backend this platform lacks. Only `epoll`, `kqueue` and `poll` on Linux report that an HTTP client hung up, which cancels its query; with `uring`, `select` and `poll` outside Linux such a query runs to its end. A client that half-closes its socket after the request counts as hung up: it gets 400 `query cancelled` with `epoll`, `kqueue` and `poll` on Linux, and the answer (200) with the others (PR #782, not merged yet). |
-| `io_threads` | `int, 0..2` | `0` | Threads that run the sockets of qdbd: `0` keeps them on the actor thread; `1` writes and reads on one I/O thread; `2` writes on one and reads on the other. With `1` or `2`, data chunks are also serialized and parsed on the I/O threads (PR #746). The actors stay on one thread in every mode (PR #743). |
+| `io_threads` | `int, 0..2` | `0` | Threads that run the sockets of qdbd: `0` keeps them on the actor thread; `1` writes and reads on one I/O thread; `2` writes on one and reads on the other. With `1` or `2`, data chunks are also serialized and parsed on the I/O threads (PR #746). The actors stay on one thread in every mode (PR #743). Excludes `actors:threads`: qdbd exits when both are set (PR #815). |
+
+### [actors]
+
+Read by qdbd only.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `threads` | `int, 0..64` | `0` | Loops of a thread pool (`TPoolActorSystem`) that run the actors of qdbd, their sockets and the HTTP server. A data chunk is written on the loop of its node's socket and parsed on the loop of its inbound connection. `0` runs the actors on one thread, as `net:io_threads` describes. Excludes `net:io_threads`: qdbd exits when both are set (PR #815). |
