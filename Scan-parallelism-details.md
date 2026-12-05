@@ -86,6 +86,8 @@ PR #851 (issue #92) sizes some shuffled stages by their estimated input rows. Te
 | Any other equi-join | floor | |
 | Plain grouped aggregate | `ChooseAggregatePartitionCount`, unchanged (see [Aggregation implementation](Aggregation-implementation#which-aggregate-takes-which-parallel-plan)) | |
 
+A larger `P` also raises the `UsesWindowRanges` threshold (`16 * P` estimated window partitions), so a window can move from the hash scheme to the range scheme; in TPC-DS SF100 at 18 workers none does.
+
 Why other joins and string-key aggregates keep the floor: every partition costs each producer lane one flush per input batch (#850), and a runtime filter built over more lanes gets a smaller Bloom (#232). Sizing every join by its input rows won TPC-DS q22, q67, q95, q97 and TPC-H q22 on 18 workers, but cost 3-13% on 23 other TPC-DS queries; the numbers are in the PR.
 
 ## Morsel scans
