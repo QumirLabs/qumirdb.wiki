@@ -97,6 +97,10 @@ one `plan` variant, stopping before scheduler lowering and LLVM compilation.
 Result goldens are neither read nor written in this mode. An executing case
 uses the suite's declared `single`/`threaded` variants.
 
+`estimates` is a manifest-level boolean (default `false`; a non-boolean value is
+rejected). Plan goldens print ` (rows≈… cost≈…)` only in suites that set it to
+`true`: `selectivity`, `keyless_joins`, `tpch` and `tpcds`.
+
 The runner derives golden paths from SQL paths: `cases/<path>.sql` maps to
 `goldens/<path>.plan` and, for executing cases, `goldens/<path>.result.json`.
 The manifest cannot override these paths. All execution variants share both
@@ -216,7 +220,8 @@ prepared afresh for each process. Generation uses the C++ Parquet writer.
 
 For cases with tables, build a fresh plan, apply normal plan passes including
 CBO, and compare `PrintPlanTreeWithCtes` output to `.plan`. This is the optimized
-logical plan before scheduler lowering, with row/cost estimates and CTE trees.
+logical plan before scheduler lowering, with CTE trees and, in suites that set
+`"estimates": true`, row/cost estimates.
 When execution is enabled, execute and compare typed output to `.result.json`. Cases without tables
 retain the existing raw s-expression plan format and schema-less mock sources.
 Parser errors remain valid expected text in plan-only cases.
