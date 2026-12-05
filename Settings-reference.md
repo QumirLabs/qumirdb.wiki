@@ -79,7 +79,7 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 | `queue` | `int, min 1` | `1` | Rowset queue capacity per shuffle lane. |
 | `target_rows` | `int, min 1` | `16384` | Target rows per materialized shuffle batch. |
 | `max_rows` | `int, min 1` | `65536` | Maximum rows per materialized shuffle batch. |
-| `target_bytes` | `int, min 1` | `1048576` | Byte target for shuffle output and retained inputs. |
+| `target_bytes` | `int, min 1` | `1048576` | Byte target for one shuffle output rowset. |
 
 ### [aggregate]
 
