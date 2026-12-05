@@ -35,7 +35,7 @@ master `5c5a48e8`) size each source. Terms:
 | the same, no join above it | when `min(size_tasks, G, 2 * W) = 1` | `N = min(size_tasks, G, 2 * W)` | extra lanes overlap the scan with the work above it |
 | explicit `[scan] max_tasks = M` | `M = 1` (a serial scan) | `N = min(M, G)` | a cap for every source; sizes are not used, and `B` is not projected to the required columns |
 | `[scheduler] mode = single`, or `W = 1` | always | never | `ChooseScanTaskCount` returns 1 |
-| `[scan] strategy = serial_read` | always, one serial split | never | `row_group_range` and `auto` are the same split |
+| `[scan] strategy = serial_read` | always, one serial split | never | `auto` is the only other value |
 | `[scan] tiny_input_rows = T` (default 0, off) and `R <= T` | always, one serial split | never | `BuildScanSplits` |
 | a source without row-group metadata (not an `IScanMetadataSource`) | its original single source task | never | `ScanSplits` returns no split plan |
 | every row group pruned (`G = 0`) | one empty source task | never | an engaged empty split plan |

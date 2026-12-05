@@ -52,7 +52,7 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `strategy` | `auto\|row_group_range\|serial_read` | `auto` | How a parquet scan is split into tasks. |
+| `strategy` | `auto\|serial_read` | `auto` | How a parquet scan is split into tasks. |
 | `max_tasks` | `int, min 0` | `0` | Cap on scan tasks per source; 0 chooses from the scan size, workers and consumers. |
 | `target_rows_per_task` | `int, min 1` | `1048576` | Rows a scan task aims to read. |
 | `target_bytes_per_task` | `int, min 1` | `67108864` | Bytes a scan task aims to read. |
