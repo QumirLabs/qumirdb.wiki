@@ -35,6 +35,6 @@ The product replaced each piece: ports and connections in `qdb/scheduler/port.h`
 
 ## Radix sort
 
-`SortTest.*` kept a C++ LSD radix sort (`CountSort`, `RadixSort`, `RadixSortIndices`): 8-bit digits, a counting pass per digit, and an order-preserving key for signed and floating-point values. The \`RowSet\` test sorts three columns by sorting the indices one column at a time, from the last column to the first, which relies on the sort being stable. `TopSort` tests merged a sorted state with a radix-sorted batch by a pick list (source, index), the idea of `top_sort.oz`.
+`SortTest.*` kept a C++ LSD radix sort (`CountSort`, `RadixSort`, `RadixSortIndices`): 8-bit digits, a counting pass per digit, and an order-preserving key for signed and floating-point values. The `RowSet` test sorts three columns by sorting the indices one column at a time, from the last column to the first, which relies on the sort being stable. `TopSort` tests merged a sorted state with a radix-sorted batch by a pick list (source, index), the idea of `top_sort.oz`.
 
 The product-driving tests `SortRadixOz`, `SortStringsOz` and `SortTopSortOz` stay in `test/test_sort.cpp`, with the small key helpers they compare against. See [Sort-implementation](Sort-implementation).
