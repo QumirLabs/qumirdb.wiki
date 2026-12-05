@@ -133,6 +133,8 @@ Connection labels in plan dumps: global cascade `aggregate-cascade-input` /
 partition) when every key is fixed-width (integer, float, bool, decimal), statistics exist
 and the input has at least `2 * workers * 1,048,576` rows; `[shuffle] max_partitions` caps
 it. Grouping sets use the join partition count: `[shuffle] partitions` or `min(N, max(workers / 2, 1))`.
+PR #851 (open) sizes the grouping-sets combine and the join under its partial by input rows; see
+[Scan parallelism details](Scan-parallelism-details#partition-count-from-estimated-rows-pr-851-not-merged-yet).
 
 PR #387 (open) adds a run-time partial decision for keys without statistics
 (`partial_sample_rows`, `partial_max_groups`); the table above describes master without it.

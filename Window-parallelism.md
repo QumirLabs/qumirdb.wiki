@@ -8,6 +8,8 @@ Source references are for master `c145b302`.
 - `N`: input lanes of the window operator (the lanes of its child).
 - `P`: window tasks. Both schemes use the join partition count: `[shuffle] partitions`, else
   `min(N, max(workers / 2, 1))`.
+  PR #851 (open) sizes `P` by the window input rows; see
+  [Scan parallelism details](Scan-parallelism-details#partition-count-from-estimated-rows-pr-851-not-merged-yet).
 - `G`: estimated number of window partitions. It is the product of the NDVs of the
   `PARTITION BY` keys in the statistics of the window input (`Stats_`), capped by the row
   estimate. It is 1 without `PARTITION BY` and unknown when a key has no NDV.

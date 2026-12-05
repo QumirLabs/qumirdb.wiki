@@ -69,6 +69,25 @@ overrides this count and may choose `N` larger than the input lane counts;
 Scan sizing does not change this rule; size-based join partitioning would need a
 separate estimate of build/probe work and partition memory.
 
+### Partition count from estimated rows (PR #851, not merged yet)
+
+PR #851 (issue #92) sizes some shuffled stages by their estimated input rows. Terms:
+
+- `W`: the worker count (the plan width under `qdbd`).
+- `N`: the input lanes of the stage (for a join, the larger side).
+- Floor: the lane-bound count `min(N, max(W / 2, 1))`, the only rule before the PR.
+- Rows rule: `P = clamp(ceil(rows / 2,097,152), floor, W)` (`ChooseShufflePartitionCount`). A stage without an estimate keeps the floor. `[shuffle] partitions` wins and `[shuffle] max_partitions` caps the result, as before.
+
+| SQL construct | Partitions | Rows |
+|---|---|---|
+| Window, hash scheme by `PARTITION BY` or range scheme | rows rule | the window input; `UsesWindowRanges` compares the NDV with the same `P` |
+| `GROUP BY ROLLUP / CUBE / GROUPING SETS`, the combine after the partial | rows rule | the aggregate input |
+| Equi-join whose output feeds a grouping-sets partial (through filters and projects) | rows rule | the aggregate input: the partial runs on the join's lanes |
+| Any other equi-join | floor | |
+| Plain grouped aggregate | `ChooseAggregatePartitionCount`, unchanged (see [Aggregation implementation](Aggregation-implementation#which-aggregate-takes-which-parallel-plan)) | |
+
+Why other joins and string-key aggregates keep the floor: every partition costs each producer lane one flush per input batch (#850), and a runtime filter built over more lanes gets a smaller Bloom (#232). Sizing every join by its input rows won TPC-DS q22, q67, q95, q97 and TPC-H q22 on 18 workers, but cost 3-13% on 23 other TPC-DS queries; the numbers are in the PR.
+
 ## Morsel scans
 
 Work in progress: PR #772, not merged yet. The idea is in `docs/arch/scan_parallelism.md` of that PR
