@@ -36,3 +36,4 @@ Detailed formats, settings, source references, and operational recipes live here
 - [Decimal arithmetic typing](Decimal-arithmetic-typing) — the result type of every operator with a DECIMAL operand, and how the product rule compares with DuckDB.
 - [Rust toolchain and service setup](Rust-toolchain)
 - [Historical implementation sections](Architecture-implementation-archive)
+- [Prototype tests (history)](Prototype-tests-history) — the test-local C++ prototypes of the join and aggregate tables, window frame, scheduler and radix sort removed from `test/`, with links to the last commit that has them.
