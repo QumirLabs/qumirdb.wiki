@@ -182,8 +182,9 @@ lane* = a hash shuffle that publishes a partial of filter F; *probe* = a
 
 `ProducerCount` stays the join's build-lane count in every fragment: a merged
 partial stands for all lanes it merges. The merge concatenates the exact keys
-and ORs the Bloom fragments (`rf_merge`), so a probe fragment publishes the same
-filter as one process. A lane with no build rows still publishes an empty
+and, when b's last lane finishes, copies the Bloom words that b's lanes share
+(before that lane's forward, so b's own publication cannot be writing them), so
+a probe fragment publishes the same filter as one process. A lane with no build rows still publishes an empty
 partial, so the sink still sends. The sink is a root of b and keeps b's lanes
 alive; the source is a root of p. Messages that arrive before the fragment's
 graph wait in the compute actor like early chunks; there is no confirm.
@@ -198,9 +199,11 @@ to the publication sits on the critical path of every query with a filter. Terms
 build-side hash shuffle of F that adds the join-key hash of each build row to its own partial
 (`rf_build`); *probe* = a `TRuntimeFilterTask` of F, usually right above the probe scan; *cap* =
 `MaxKeys`, 16,384 distinct hashes, the most an exact filter holds; *Bloom bytes* = the size
-`ChooseRuntimeBloomBytes` fixes at lowering, 1.5 bytes per estimated build row, rounded up to a power of two,
-within `[min(2 MiB, max), max]` where `max = bit_floor(128 MiB / (lanes + 1))` (1 MiB at 119 lanes, see
-[#232](https://github.com/QumirLabs/qumirdb/issues/232)).
+`ChooseRuntimeBloomBytes` fixes at lowering, 12 bits (`RuntimeBloomBitsPerRow`) per estimated build row,
+rounded up to a power of two, within [2 MiB, 64 MiB] (`MaxRuntimeBloomBytes`); *shared Bloom* = the one
+`TRuntimeFilterBloom` of that size that all lanes of F in a process fill. Before [#855](https://github.com/QumirLabs/qumirdb/pull/855) every lane kept a
+fragment of its own, so the size was capped at `bit_floor(128 MiB / (lanes + 1))`, 1 MiB at 119 lanes
+([#232](https://github.com/QumirLabs/qumirdb/issues/232)).
 
 What a lane's partial holds at its input end:
 
@@ -208,8 +211,21 @@ What a lane's partial holds at its input end:
 |---|---|---|
 | fewer than 2 x cap | every hash, repeats included | no compaction before 2 x cap rows |
 | 2 x cap or more, at most cap distinct | the distinct hashes | one radix sort-unique at 2 x cap rows, a swiss set after it |
-| more than cap distinct | the Bloom words | the distinct hashes move into the Bloom, later rows go straight there |
-| more than cap distinct, Bloom bytes 0 | an overflow flag, no words | the published filter passes every key |
+| more than cap distinct | the shared Bloom | the distinct hashes, then the later rows, go to the shared Bloom through the lane's queues (below) |
+| more than cap distinct, Bloom bytes 0 | an overflow flag, no Bloom | the published filter passes every key |
+
+How a lane fills the shared Bloom without atomics, which oz-lang lacks. Terms: *stripe* = one of
+`min(128, blocks)` equal ranges of 64-byte blocks; *queue* = 128 hashes per stripe in the lane, 128 KiB.
+
+| Step | Who | Rule |
+|---|---|---|
+| a hash arrives | `rf_build` | appended to the queue of the stripe of its block |
+| a queue is full | `rf_build` stops with `Want` 3; the builder takes the stripe's mutex and calls `rf_insert` | the insert touches one stripe only |
+| the lane's input ends | `TakePartial` | inserts every non-empty queue, then hands the partial over |
+
+On an M5 Pro (16 threads, 61 lanes) this costs 26-28 ns per key at 8 and 64 MiB. Relaxed atomic ORs
+into the shared words cost 40-64 ns (57-72 as a call from the kernel); the old lane-local
+fragments 14-20 ns at the capped 2 MiB, and they saturate.
 
 Publication (`rf_publish`), run by the producer that delivers the last partial: a build lane, or
 the `runtime-filter-source` of the last remote fragment:
@@ -218,8 +234,8 @@ the `runtime-filter-source` of the last remote fragment:
 |---|---|---|---|
 | hashes only, at most cap distinct in total | the distinct hashes, linear probing | - | distinct hashes are counted in a swiss set of `2 x (cap + 1)` slots at most |
 | hashes only, more than cap distinct | - | every hash of every partial | the count stops at the first distinct hash over the cap; every hash then goes to the Bloom |
-| at least one Bloom fragment | - | one fragment is the storage, the others are OR-ed in, then every hash is added | no count |
-| an overflow flag without words, or fragments of different sizes | pass all | pass all | a contribution is missing |
+| a lane overflowed, or Bloom words of another fragment | - | the shared Bloom (else one fragment's words) is the storage, other fragments' words are OR-ed in, then every hash is added | no count |
+| an overflow flag without a Bloom, words of another size, or another filter's shared Bloom | pass all | pass all | a contribution is missing |
 | 90% of the Bloom bits or more set | - | pass all (`BloomDisabled`) | the false-positive rate nears 50% |
 
 The merge is one pass over the hashes, in memory bounded by the cap. Before [#773](https://github.com/QumirLabs/qumirdb/pull/773) it radix-sorted all hashes (eight
