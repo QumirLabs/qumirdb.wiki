@@ -16,6 +16,30 @@ and owner/destruction fields. A hash is defined only for selected rows.
 [Column materialization](https://github.com/resetius/qumirdb/blob/f5e786f35ed95cdaa452eeaf31da5bca18071771/qdb/kernel/column_value.cpp) centralizes conversion
 to kernel values; Qumir managed strings cannot be substituted for byte views.
 
+## Reading Parquet strings
+
+Since qumirdb PR #857 (#811), the scan reads every flat string column (`BYTE_ARRAY` whose Arrow
+type is `STRING` or `LARGE_STRING`) itself with `TParquetColumnScan`
+(`qdb/io/parquet/column_scan.cpp`), the reader that also decodes
+[decimals](Decimal-arithmetic-typing#reading-parquet-decimals). Arrow's FileReader appended every
+value to a dense `BinaryBuilder` with a reserve and an overflow check: 31% of single-threaded
+TPC-H q1 on the Mac. `parquet::TypedColumnReader::ReadBatch` returns at most one page and here at
+most 4096 values per call, as `ByteArray` pointers into the page (PLAIN) or its dictionary.
+
+| Case | Variants | Rule |
+|---|---|---|
+| Data buffer | | lengths of the chunk summed first, the buffer grown once per chunk (doubling); then one copy and one offset store per value |
+| Copy of a value | 1..16 bytes | two overlapping fixed-size loads and stores inside the value (three single bytes below 4): a `memcpy` call was 19% of a single-threaded scan of `l_returnflag` |
+| | longer | `memcpy` |
+| Offsets | `STRING` | 32 bits |
+| | `LARGE_STRING` | 64 bits (files with a stored `large_utf8` Arrow schema) |
+| | `STRING` past 2 GiB in one read | the offsets so far are widened to 64 bits and the batch comes as `LARGE_STRING`; `TParquetSource::Next` sets the batch schema field. Arrow split such a batch instead |
+| NULL | | an empty value; the validity bitmap is allocated at the first NULL |
+| Late lookup (`row_reader.cpp`) | | still the record reader with Arrow builder chunks; it fetches at most `late_materialization.max_rows` rows |
+
+What is left in a string read is Arrow's dictionary gather into 16-byte `ByteArray` structs;
+keeping the dictionary codes is step 2 of #811.
+
 ## Generated type helpers
 
 The AST generator recursively produces helpers for the concrete pair of

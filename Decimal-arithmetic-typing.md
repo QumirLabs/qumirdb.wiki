@@ -37,7 +37,7 @@ As of PR #434 (with #433 and #435), `DecimalStorageOf` (`qdb/plan/types/decimal.
 the integer that holds the unscaled value: a plain `i64` for p <= 18, the 16-byte `BinInt`
 struct around an `i128` for p 19..38. Keys, payload, sort and min/max treat an `i64`
 decimal as the `i64` it is (`PhysicalValueType`); the Parquet scan reads decimal columns
-into their storage itself (`TDecimalColumnScan`). `ExpandDecimal` computes every operation
+into their storage itself (`TParquetColumnScan`). `ExpandDecimal` computes every operation
 in a storage that holds its result:
 
 | SQL | Storage of the computation | Rule |
@@ -57,8 +57,9 @@ otherwise reach it as the unscaled integer.
 
 ### Reading Parquet decimals
 
-`TDecimalColumnScan` (`qdb/io/parquet/decimal_scan.cpp`) reads every flat DECIMAL column of
-a scan itself; Arrow's FileReader would convert each value to `Decimal128`. It calls
+`TParquetColumnScan` (`qdb/io/parquet/column_scan.cpp`; `TDecimalColumnScan` in `decimal_scan.cpp`
+before qumirdb PR #857, which added strings, see [Column value representation](Column-value-details#reading-parquet-strings))
+reads every flat DECIMAL column of a scan itself; Arrow's FileReader would convert each value to `Decimal128`. It calls
 `parquet::TypedColumnReader::ReadBatch`, which returns the levels and raw values of at most
 one page and here at most 4096 rows per call, and stores each value in the storage of the
 column's precision (`DecimalStorageOf`). A NULL row holds 0 and is cleared in the validity
