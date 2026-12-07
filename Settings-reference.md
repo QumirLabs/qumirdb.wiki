@@ -59,6 +59,7 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 | `tiny_input_rows` | `int, min 0` | `0` | Scans of at most this many rows are not split; 0 splits every scan. |
 | `morsel_rows` | `int, min 0` | `262144` | Least rows of a morsel that the lanes of a split scan take in turn; 0 keeps static ranges. Added by PR #772, not merged yet. |
 | `staged_filter` | `true\|false` | `true` | Read the columns of a filter over a Parquet scan in stages, each only for the rows the earlier ones keep. Added by PR #468, not merged yet. |
+| `dictionary_strings` | `true\|false` | `false` | Read dictionary-encoded Parquet string columns as dictionary codes and decode them in a stage right after the scan; plan export always reads them dense. See [Dictionary strings](Dictionary-strings). Added by PR #862, not merged yet. |
 
 ### [join]
 

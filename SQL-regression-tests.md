@@ -256,6 +256,7 @@ and lists the accepted ones. gtest flags pass through.
 | `--aggregate:table=auto\|swiss\|row` | Hash table of every grouped aggregate task. The default is `auto`; see [Adaptive aggregate hash table](Adaptive-aggregate-hash-table#settings-and-diagnostics). |
 | `--timing` | Reports parsing, planning, optimization, golden comparison, lowering, JIT, and execution separately. Disabled execution reports zero lowering, JIT, execution, and result-comparison times. |
 | `--trace-fixtures` | Logs actual input reads, Parquet writes, and preparation time. |
+| `--dictionary-fixtures` | Writes the JSON fixtures with Parquet dictionaries (by default they are written without). With `--scan:dictionary_strings=true` it is the `test_reg_dictionary_strings` variant. Added by PR #862, not merged yet. |
 | `--jit:cache_dir=<path>` | JIT dependency cache directory. |
 | `--optimizer:dump_passes=true` | Dumps the plan to stderr after each optimizer pass. |
 | `--io:arrow_memory_pool=auto\|system\|default\|jemalloc\|mimalloc` | Allocator of Parquet reads. |
