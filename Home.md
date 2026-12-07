@@ -33,6 +33,7 @@ Detailed formats, settings, source references, and operational recipes live here
 - [Late materialization settings and lookup](Late-materialization-details)
 - [Staged scan: when it applies and measurements](Staged-scan-details) — work in progress (PR #468).
 - [Dictionary strings](Dictionary-strings) — DictString codes from the Parquet scan, the column rule, the decode stage, and why codes never cross a cut; work in progress (PR #862).
+- [Hash partitioning properties](Hash-partitioning-properties) — the partitioning each lowered operator derives, when a join, aggregate or window reads its input lane to lane, and which join side shuffles; work in progress (PR #874).
 - [SQL expression pseudo-calls](SQL-expression-pseudo-calls)
 - [Decimal arithmetic typing](Decimal-arithmetic-typing) — the result type of every operator with a DECIMAL operand, and how the product rule compares with DuckDB.
 - [Rust toolchain and service setup](Rust-toolchain)
