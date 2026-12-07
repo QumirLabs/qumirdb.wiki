@@ -60,7 +60,7 @@ master `5c5a48e8`) expand each join. Terms:
 - *Row table* (`[join] table = row`, the default): the arena of build rows behind a
   salted pointer table ([join_rows.oz](https://github.com/QumirLabs/qumirdb/blob/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe/qdb/kernel/join/join_rows.oz)),
   `TRowJoinProcessor`; it has no adaptive mode, so it needs a fixed build side and runs no
-  residual. *Symmetric table* (`[join] table = legacy`): the Robin Hood table with per-key
+  residual. *Symmetric table* (`[join] table = symmetric`): the Robin Hood table with per-key
   row-id buckets, `TInnerJoinProcessor`; it serves every mode.
 - `L`, `R`: the optimizer's row estimates (`Stats_->RowCount`) of the left and right
   input. *Smaller*: fewer estimated rows. `JoinAsymmetryRatio = 10`
@@ -74,7 +74,7 @@ master `5c5a48e8`) expand each join. Terms:
 
 | SQL | Symmetric table, symmetric mode | Symmetric table, fixed build side | Row table (fixed build side) | Rule |
 |---|---|---|---|---|
-| `a JOIN b ON a.k = b.k` (inner equi-join, no residual) | an input without an estimate (or estimated empty); with `legacy`, also when neither input is 10x smaller | `legacy` and one input 10x smaller: build it; `legacy` and a runtime filter: build its side | both inputs estimated: build the smaller (tie: right); a runtime filter: build its side | margin 1 with the row table, `JoinAsymmetryRatio` with `legacy` |
+| `a JOIN b ON a.k = b.k` (inner equi-join, no residual) | an input without an estimate (or estimated empty); with `symmetric`, also when neither input is 10x smaller | `symmetric` and one input 10x smaller: build it; `symmetric` and a runtime filter: build its side | both inputs estimated: build the smaller (tie: right); a runtime filter: build its side | margin 1 with the row table, `JoinAsymmetryRatio` with `symmetric` |
 | `a JOIN b ON a.k = b.k AND a.x < b.y` (inner with residual) | no estimates, or neither input 10x smaller | one input 10x smaller, or a runtime filter | never | the row table runs no residual; a fixed side on the symmetric path makes the probe input wait, so it is taken only at `JoinAsymmetryRatio` |
 | `a LEFT JOIN b ON a.k = b.k` | no estimates | `L <= R`: build left (preserved), mark the rows the right stream matches, emit the unmarked ones at its end; a residual or a runtime filter: build left | `R < L`: build right (null-supplying), pad each unmatched left row at once | outer joins build the smaller input at any ratio; the preserved side wins a tie |
 | `a RIGHT JOIN b ON a.k = b.k` | no estimates | `R <= L`, a residual or a runtime filter: build right (preserved) | `L < R`: build left (null-supplying) | mirror of LEFT |
@@ -84,9 +84,9 @@ master `5c5a48e8`) expand each join. Terms:
 
 Notes:
 
-- `plan_export` forces `legacy`: the browser runtime drives only the symmetric
+- `plan_export` forces `symmetric`: the browser runtime drives only the symmetric
   protocol ([#297](https://github.com/QumirLabs/qumirdb/issues/297)).
-- With `legacy`, a null-supplying build side of an outer join (LEFT building right,
+- With `symmetric`, a null-supplying build side of an outer join (LEFT building right,
   RIGHT building left) is demoted to symmetric mode by `StreamableBuildSide`
   (`join_exec.cpp`); only the row table runs it.
 - Both inputs on one lane, one join partition and no runtime filter: one
@@ -275,7 +275,7 @@ current hash-shuffle graph, with no change to the task graph.
 The table above: an equi-join without a residual whose build side is fixed by
 estimates or a runtime filter, when the join type allows a row-only build side
 (inner; LEFT/RIGHT building the null-supplying input; SEMI/ANTI building the left
-input). `[join] table = legacy` (`TJoinSettings::Table`) selects the symmetric
+input). `[join] table = symmetric` (`TJoinSettings::Table`) selects the symmetric
 table for every join.
 
 ### Layout
