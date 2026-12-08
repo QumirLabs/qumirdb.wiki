@@ -122,5 +122,43 @@ Known gap: #882. Kernels fail to compile when a column has the bare name of a ke
 
 ### Step 2 measurements
 
-A/B in progress (TPC-H SF100 decimal and TPC-DS SF100, off vs on); the table follows when it ends.
+Mac (M5 Pro, 18 workers), this branch's binary, `dictionary_strings` off vs on. Each query: one warm run per setting, then 3 interleaved hot runs; median exec ("Returned N rows in") and CPU.
+
+**TPC-H SF100 decimal:** 29.39 s → 28.42 s exec (−3.3%), CPU 467.4 → 451.6 s (−3.4%). Answers are byte-identical.
+
+| Query | off: exec s | on: exec s | Δ exec | off: CPU s | on: CPU s |
+|---|---|---|---|---|---|
+| q1 | 1.406 | 1.179 | -16.2% | 24.0 | 19.9 |
+| q2 | 0.518 | 0.494 | -4.6% | 5.7 | 5.5 |
+| q3 | 1.412 | 1.419 | +0.5% | 23.4 | 23.5 |
+| q4 | 1.080 | 1.061 | -1.7% | 17.8 | 17.7 |
+| q5 | 1.471 | 1.470 | -0.1% | 24.2 | 24.2 |
+| q6 | 0.692 | 0.684 | -1.2% | 11.6 | 11.5 |
+| q7 | 1.927 | 1.894 | -1.7% | 27.3 | 27.2 |
+| q8 | 1.371 | 1.357 | -1.0% | 22.7 | 22.5 |
+| q9 | 2.984 | 2.988 | +0.1% | 47.8 | 47.8 |
+| q10 | 2.054 | 1.951 | -5.0% | 33.3 | 31.6 |
+| q11 | 0.266 | 0.262 | -1.4% | 4.0 | 4.1 |
+| q12 | 1.173 | 1.110 | -5.4% | 19.9 | 18.7 |
+| q13 | 1.658 | 1.663 | +0.3% | 26.9 | 26.9 |
+| q14 | 0.792 | 0.791 | -0.1% | 13.3 | 13.2 |
+| q15 | 0.795 | 0.791 | -0.5% | 13.1 | 13.1 |
+| q16 | 0.457 | 0.449 | -1.7% | 5.7 | 5.6 |
+| q17 | 1.069 | 1.044 | -2.3% | 17.7 | 17.5 |
+| q18 | 1.439 | 1.434 | -0.4% | 22.9 | 22.9 |
+| q19 | 1.515 | 1.086 | -28.3% | 25.4 | 17.9 |
+| q20 | 0.910 | 0.919 | +1.0% | 13.1 | 13.1 |
+| q21 | 3.803 | 3.770 | -0.9% | 59.6 | 59.1 |
+| q22 | 0.595 | 0.600 | +0.8% | 7.8 | 7.9 |
+
+The target queries:
+- **q19:** −28%. `l_shipmode` and `l_shipinstruct` are filtered as codes and never decoded. Step 1 had +16% here.
+- **q1:** −16%. The group-by keys `l_returnflag` and `l_linestatus` are codes with scan hashes. Step 1: +9%.
+- **q12:** −5%. Step 1: +13%.
+- No query is slower beyond noise; the largest is +1.0%.
+
+**TPC-DS SF100, all 103 queries:** 180.01 s → 179.64 s exec (−0.2%), CPU 2608.8 → 2608.4 s.
+- Faster: q81 −10.8%, q30 −5.9%, q84 −4.0%, q01 −3.8%.
+- Slower: q41 +9.1% (0.055 → 0.060 s, a 5 ms query over `item` whose many string predicates now read views of codes, plus a decode stage), q83 +3.6%, q12 +2.5%, q33 +2.4%.
+- 48 queries differ in text. 47 of those are equal within a relative 1e-9, i.e. the summation order of DOUBLE aggregates. q65 differs only in a tie under `ORDER BY s_store_name, i_item_desc LIMIT 100`: the 100th row is one of two items with the same store and description.
 
