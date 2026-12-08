@@ -71,7 +71,7 @@ separate estimate of build/probe work and partition memory.
 
 ### Partition count from estimated rows (PR #897, not merged yet)
 
-PR #897 (issue #92) sizes every hash exchange by the estimated rows of the stage it feeds. Terms:
+PR #897 (issue #92) sizes the exchanges of windows and grouping sets, and the join under a grouping-sets partial, by the estimated rows of the stage they feed. Terms:
 
 - `W`: the worker count (the plan width under `qdbd`).
 - `N`: the input lanes of the exchange (for a join, the larger side).
@@ -82,13 +82,15 @@ PR #897 (issue #92) sizes every hash exchange by the estimated rows of the stage
 |---|---|---|
 | Window, hash scheme by `PARTITION BY` or range scheme | rows rule | the window input; `UsesWindowRanges` compares the NDV with the same `P` |
 | `GROUP BY ROLLUP / CUBE / GROUPING SETS`, the combine after the partial | rows rule | the aggregate input times the number of sets (`GroupingSetsRows`) |
-| Plain grouped aggregate (`ChooseAggregatePartitionCount`) | rows rule, any key type | the input; with a partial aggregate at most the estimated groups times `N`; no group estimate keeps the floor |
+| Plain grouped aggregate | unchanged: `ChooseAggregatePartitionCount` (see [Aggregation implementation](Aggregation-implementation#which-aggregate-takes-which-parallel-plan)) | |
 | Equi-join under a grouping-sets partial, which runs on the join's lanes (through filters and projects) | rows rule | the rows that partial emits (`RowsOnJoinLanes`) |
 | Any other equi-join, including one under a plain partial aggregate | floor | |
 
 Why other joins keep the floor: a join does little work per row, and every partition adds output rowsets to each producer lane and producer lanes to the next exchange. On the Mac (`W = 18`, TPC-DS SF10) sizing every join by its rows cost q78 +13%, q80 +15%, q64 +6% against master, with no win elsewhere; forcing `P = 18` everywhere cost 15-28% on q78, q80, q64, q75, q74, q14_1. A plain partial aggregate on the join's lanes is cheap per row too: 8M rows joined into a 50-group aggregate ran 8% slower on 18 partitions than on the 8 scan lanes. The cap itself dates from 40e547b4 (no numbers kept); its known causes since then, the per-partition flush (#850) and the per-lane Bloom (#232), are fixed.
 
-PR #851 (on hold) is the earlier variant: 2,097,152 rows per partition, windows, grouping sets and the join under a grouping-sets partial only. The A/B numbers of #897 are in the PR.
+Plain grouped aggregates keep their rule. Sizing them by the rows of their exchange or by their groups, for any key type, cost ClickBench (100M rows, 18 workers) q10 +20%, q11 +32-67%, q14 +8-11%, q33/q34 +2-3% (string keys, the "mixed results" of b8d3e668 again) and TPC-H SF10 q13 +2.5% (rows rule), against ClickBench q12 -6% and q13 -7-13%.
+
+PR #851 (on hold) is the earlier variant of the same scope: 2,097,152 rows per partition, and grouping sets by their input rows without the sets. The A/B numbers of #897 are in the PR.
 
 ## Morsel scans
 
