@@ -69,26 +69,26 @@ overrides this count and may choose `N` larger than the input lane counts;
 Scan sizing does not change this rule; size-based join partitioning would need a
 separate estimate of build/probe work and partition memory.
 
-### Partition count from estimated rows (PR #851, not merged yet)
+### Partition count from estimated rows (PR #897, not merged yet)
 
-PR #851 (issue #92) sizes some shuffled stages by their estimated input rows. Terms:
+PR #897 (issue #92) sizes every hash exchange by the estimated rows of the stage it feeds. Terms:
 
 - `W`: the worker count (the plan width under `qdbd`).
-- `N`: the input lanes of the stage (for a join, the larger side).
+- `N`: the input lanes of the exchange (for a join, the larger side).
 - Floor: the lane-bound count `min(N, max(W / 2, 1))`, the only rule before the PR.
-- Rows rule: `P = clamp(ceil(rows / 2,097,152), floor, W)` (`ChooseShufflePartitionCount`). A stage without an estimate keeps the floor. `[shuffle] partitions` wins and `[shuffle] max_partitions` caps the result, as before.
+- Rows rule: `P = clamp(ceil(rows / 1,048,576), floor, W)` (`ChooseShufflePartitionCount`; 1,048,576 is the default scan-task grain). Without an estimate `P` is the floor. `[shuffle] partitions` wins and `[shuffle] max_partitions` bounds the result, as before.
 
 | SQL construct | Partitions | Rows |
 |---|---|---|
 | Window, hash scheme by `PARTITION BY` or range scheme | rows rule | the window input; `UsesWindowRanges` compares the NDV with the same `P` |
-| `GROUP BY ROLLUP / CUBE / GROUPING SETS`, the combine after the partial | rows rule | the aggregate input |
-| Equi-join whose output feeds a grouping-sets partial (through filters and projects) | rows rule | the aggregate input: the partial runs on the join's lanes |
+| `GROUP BY ROLLUP / CUBE / GROUPING SETS`, the combine after the partial | rows rule | the aggregate input times the number of sets (`GroupingSetsRows`) |
+| Plain grouped aggregate (`ChooseAggregatePartitionCount`) | rows rule, any key type | the input; with a partial aggregate at most the estimated groups times `N`; no group estimate keeps the floor |
+| Equi-join under an operator that runs on its lanes (through filters and projects): grouping-sets partial, aggregate on join partitions, partial aggregate, partial top-K window | rows rule | that operator's rows (`RowsOnJoinLanes`) |
 | Any other equi-join | floor | |
-| Plain grouped aggregate | `ChooseAggregatePartitionCount`, unchanged (see [Aggregation implementation](Aggregation-implementation#which-aggregate-takes-which-parallel-plan)) | |
 
-A larger `P` also raises the `UsesWindowRanges` threshold (`16 * P` estimated window partitions), so a window can move from the hash scheme to the range scheme; in TPC-DS SF100 at 18 workers none does.
+Why other joins keep the floor: a join does little work per row, and every partition adds output rowsets to each producer lane and producer lanes to the next exchange. On the Mac (`W = 18`, TPC-DS SF10) sizing every join by its rows cost q78 +13%, q80 +15%, q64 +6% against master, with no win elsewhere; forcing `P = 18` everywhere cost 15-28% on q78, q80, q64, q75, q74, q14_1. The cap itself dates from 40e547b4 (no numbers kept); its known causes since then, the per-partition flush (#850) and the per-lane Bloom (#232), are fixed.
 
-Why other joins and string-key aggregates keep the floor: every partition costs each producer lane one flush per input batch (#850), and a runtime filter built over more lanes gets a smaller Bloom (#232). Sizing every join by its input rows won TPC-DS q22, q67, q95, q97 and TPC-H q22 on 18 workers, but cost 3-13% on 23 other TPC-DS queries; the numbers are in the PR.
+PR #851 (on hold) is the earlier variant: 2,097,152 rows per partition, windows, grouping sets and the join under a grouping-sets partial only. The A/B numbers of #897 are in the PR.
 
 ## Morsel scans
 
