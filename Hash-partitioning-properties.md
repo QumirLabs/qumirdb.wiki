@@ -61,3 +61,4 @@ The property is derived from the logical plan (`OutputPartitioning`, memoized pe
 |---|---|---|
 | 2 | publish a runtime filter without the build side's repartition: PR #885, a filter build task per build lane | a join with a filter keeps partitions too; with default settings a 4-join chain on one key went 40 → 22 shuffle tasks and a CTE joined with itself 26 → 20 (TPC-H SF1, 18 workers) |
 | | keep one-to-one components in one partitioner color | kept edges stop crossing nodes |
+| | a lane-to-lane consumer of a final aggregate gets its whole lane as one rowset (TPC-DS q78: +4–8% on the Mac with #874). PR #889 (not merged yet) makes the row join materialize its matches one output batch per call; splitting the aggregate output into batches is an open owner question | q78 back within ~1–5% of master |
