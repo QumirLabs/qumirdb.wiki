@@ -88,7 +88,7 @@ PR #897 (issue #92) sizes the exchanges of windows and grouping sets, and the jo
 
 Why other joins keep the floor: a join does little work per row, and every partition adds output rowsets to each producer lane and producer lanes to the next exchange. On the Mac (`W = 18`, TPC-DS SF10) sizing every join by its rows cost q78 +13%, q80 +15%, q64 +6% against master, with no win elsewhere; forcing `P = 18` everywhere cost 15-28% on q78, q80, q64, q75, q74, q14_1. A plain partial aggregate on the join's lanes is cheap per row too: 8M rows joined into a 50-group aggregate ran 8% slower on 18 partitions than on the 8 scan lanes. The cap itself dates from 40e547b4 (no numbers kept); its known causes since then, the per-partition flush (#850) and the per-lane Bloom (#232), are fixed.
 
-Plain grouped aggregates keep their rule. Sizing them by the rows of their exchange or by their groups, for any key type, cost ClickBench (100M rows, 18 workers) q10 +20%, q11 +32-67%, q14 +8-11%, q33/q34 +2-3% (string keys, the "mixed results" of b8d3e668 again) and TPC-H SF10 q13 +2.5% (rows rule), against ClickBench q12 -6% and q13 -7-13%.
+Plain grouped aggregates keep their rule. Sized by their estimated groups for any key type, ClickBench (100M rows, 18 workers, 3 rounds) lost on string keys, the "mixed results" of b8d3e668 again: q10 +20%, q11 +30%, q14 +8%, q33 and q34 +3%, against q13 -9%. Sized by the rows of their exchange, TPC-H SF10 q13 lost 1-2.5%.
 
 PR #851 (on hold) is the earlier variant of the same scope: 2,097,152 rows per partition, and grouping sets by their input rows without the sets. The A/B numbers of #897 are in the PR.
 
