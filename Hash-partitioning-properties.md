@@ -1,6 +1,6 @@
 # Hash partitioning properties (in development)
 
-Work in progress: qumirdb PR #874, not merged yet. It replaces the join-to-aggregate special case of the lowerer (`CanAggregateOnJoinPartitions`) with a property that every operator gets and that every keyed consumer checks before it inserts an exchange.
+Work in progress: qumirdb PR #874 and the stacked PR #885, not merged yet. It replaces the join-to-aggregate special case of the lowerer (`CanAggregateOnJoinPartitions`) with a property that every operator gets and that every keyed consumer checks before it inserts an exchange.
 
 Terms used below:
 - **lane**: one task of an operator in the lowered graph; lane `j` of one operator feeds lane `j` of the next over a one-to-one connection.
@@ -37,7 +37,7 @@ The property is derived from the logical plan (`OutputPartitioning`, memoized pe
 
 | Case | Variants | Rule |
 |---|---|---|
-| runtime filter | the join publishes one | both sides shuffle by the join hash, as before: the build side's shuffle tasks produce the filter |
+| runtime filter | the join publishes one | #874: both sides shuffle by the join hash, as before, because the build side's shuffle tasks produce the filter. #885: one filter build task per build lane builds it before the exchange, and the join follows the rows below |
 | both sides kept | both match the join keys at equal positions, with equal `Partitions` and `Hash` | partition `j` reads lane `j` of both sides |
 | one side kept | it matches a subset of the join keys, and the other side's keys at those positions have the same key type name | the kept side connects lane to lane; the other side shuffles into the kept side's partitions by the aggregate hash of the matched keys |
 | | both sides could be kept | the larger one by estimated rows; ties keep the left |
@@ -59,5 +59,5 @@ The property is derived from the logical plan (`OutputPartitioning`, memoized pe
 
 | Step | What | Gain |
 |---|---|---|
-| 2 | publish a runtime filter without the build side's repartition (from the kept lanes, or from a pass-through task on them) | a join with a filter can keep partitions too: one shuffle less per such join whose input is already partitioned on its keys |
+| 2 | publish a runtime filter without the build side's repartition: PR #885, a filter build task per build lane | a join with a filter keeps partitions too; with default settings a 4-join chain on one key went 40 → 22 shuffle tasks and a CTE joined with itself 26 → 20 (TPC-H SF1, 18 workers) |
 | | keep one-to-one components in one partitioner color | kept edges stop crossing nodes |
