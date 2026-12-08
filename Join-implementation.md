@@ -79,7 +79,7 @@ master `5c5a48e8`) expand each join. Terms:
 | `a LEFT JOIN b ON a.k = b.k` | no estimates | `L <= R`: build left (preserved), mark the rows the right stream matches, emit the unmarked ones at its end; a residual or a runtime filter: build left | `R < L`: build right (null-supplying), pad each unmatched left row at once | outer joins build the smaller input at any ratio; the preserved side wins a tie |
 | `a RIGHT JOIN b ON a.k = b.k` | no estimates | `R <= L`, a residual or a runtime filter: build right (preserved) | `L < R`: build left (null-supplying) | mirror of LEFT |
 | `a FULL JOIN b ON a.k = b.k` | always | never | never | FULL preserves both inputs, so neither can be dropped while streaming |
-| `WHERE EXISTS (SELECT ... WHERE b.k = a.k)`, `a.k IN (SELECT b.k ...)` (LeftSemi); `NOT EXISTS` (LeftAnti) | neither input 10x smaller: the left rows and the distinct right keys are stored | right 10x smaller, or a runtime filter: build the key-only right table; a residual: build left | left 10x smaller: build left, mark matched rows, emit the marked (SEMI) or unmarked (ANTI) ones at the end | margin `JoinAsymmetryRatio`; the right (key) side wins a tie |
+| `WHERE EXISTS (SELECT ... WHERE b.k = a.k)`, `a.k IN (SELECT b.k ...)` (LeftSemi); `NOT EXISTS` (LeftAnti) | no estimates; with a residual or `symmetric`, neither input 10x smaller: the left rows and the distinct right keys are stored | with a residual or `symmetric`: right 10x smaller, or a runtime filter: build the key-only right table; a residual: build left | no residual, both inputs estimated: build the smaller (tie: right). A right build holds the keys only and emits the probe rows on a match (SEMI) or on no match (ANTI); a left build marks the matched rows and emits the marked (SEMI) or unmarked (ANTI) ones at the end | margin 1 with the row table, `JoinAsymmetryRatio` otherwise; a NULL key never matches (`NOT IN` is still a plain anti join, [#154](https://github.com/QumirLabs/qumirdb/issues/154)); `INTERSECT`/`EXCEPT` compare NULL keys as a value |
 | `a CROSS JOIN b`, `a JOIN b ON a.x < b.y` (no equi keys) | — | — | — | nested loop, no hash table; which input is broadcast is chosen by cost, see [Joins without equi-keys](#joins-without-equi-keys-placement) below |
 
 Notes:
@@ -272,11 +272,13 @@ current hash-shuffle graph, with no change to the task graph.
 
 ### When it is used
 
-The table above: an equi-join without a residual whose build side is fixed by
-estimates or a runtime filter, when the join type allows a row-only build side
-(inner; LEFT/RIGHT building the null-supplying input; SEMI/ANTI building the left
-input). `[join] table = symmetric` (`TJoinSettings::Table`) selects the symmetric
-table for every join.
+The table above: an equi-join whose build side is fixed by estimates or a runtime
+filter, when the join type allows a row-only build side (inner without a residual;
+LEFT/RIGHT building the null-supplying input; SEMI/ANTI without a residual, building
+either input). Still on the symmetric path: SEMI/ANTI with a residual, FULL,
+LeftMark, joins without estimates in symmetric mode, `[join] table = symmetric`
+(`TJoinSettings::Table`, selects the symmetric table for every join) and the browser
+plan export.
 
 ### Layout
 
