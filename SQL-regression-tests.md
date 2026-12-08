@@ -260,7 +260,7 @@ and lists the accepted ones. gtest flags pass through.
 | `--dictionary-fixtures` | Writes the JSON fixtures with Parquet dictionaries (by default they are written without). With `--scan:dictionary_strings=true` it is the `test_reg_dictionary_strings` variant. Added by PR #862, not merged yet. |
 | `--jit:cache_dir=<path>` | JIT dependency cache directory. |
 | `--optimizer:dump_passes=true` | Dumps the plan to stderr after each optimizer pass. |
-| `--io:arrow_memory_pool=auto\|system\|default\|jemalloc\|mimalloc` | Allocator of Parquet reads. |
+| `--memory:allocator=system\|extent\|arrow` | Allocator of the kernel heap and of Parquet reads. |
 
 `ctest` passes the CMake variable `QDB_JIT_CACHE_DIR` to `test_reg` as
 `--jit:cache_dir=`. Configuring with `-DQDB_TEST_REG_VARIANTS=ON` adds the ctest entry

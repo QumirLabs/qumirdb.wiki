@@ -25,7 +25,7 @@ A comment is a line starting with `#` or `;`, or text after a blank and `#`/`;` 
 
 `test_reg` takes `--config` and `--section:key=value` too, applied on top of what each case variant sets and only for the keys given. It does not read the default file. Its own options are `--canonize`, `--print`, `--timing` and `--trace-fixtures`.
 
-Command-line flags that were engine settings before are gone: `--scheduler` is `--scheduler:mode`, `--scheduler-workers` is `--scheduler:workers`, `--queue-depth` is `--queue:depth`, `--scheduler-counters` is `--queue:debug_counters=true`, `--scan-tasks` is `--scan:max_tasks`, `--shuffle-partitions` is `--shuffle:partitions` (and `max_partitions`), `--shuffle-queue`, `--shuffle-target-rows`, `--shuffle-max-rows` and `--shuffle-target-bytes` are `--shuffle:queue`, `target_rows`, `max_rows` and `target_bytes`, `--join-table` is `--join:table`, `--row-join-probe-hold-bytes` is `--join:row_probe_hold_bytes`, `--no-runtime-filters` is `--join:runtime_filters=false`, `--force-runtime-filters` is `--join:force_runtime_filters=true`, `--cascade-aggregates` is `--aggregate:cascade_global=true`, `--no-partial-aggregates` is `--aggregate:partial=false`, `--late-materialization=off` is `--late_materialization:enabled=false`, `--late-materialization-max-rows` and `--late-materialization-min-savings` are `--late_materialization:max_rows` and `min_savings`, `--nocbo` is `--optimizer:cbo=false`, `--dump-passes` is `--optimizer:dump_passes=true`, `--instrumentation operators,group_predicate` is `--instrumentation:operators=true` and `--instrumentation:row_group_predicate=true`, `--jit-cache-dir` is `--jit:cache_dir`, `--arrow-memory-pool` is `--io:arrow_memory_pool`.
+Command-line flags that were engine settings before are gone: `--scheduler` is `--scheduler:mode`, `--scheduler-workers` is `--scheduler:workers`, `--queue-depth` is `--queue:depth`, `--scheduler-counters` is `--queue:debug_counters=true`, `--scan-tasks` is `--scan:max_tasks`, `--shuffle-partitions` is `--shuffle:partitions` (and `max_partitions`), `--shuffle-queue`, `--shuffle-target-rows`, `--shuffle-max-rows` and `--shuffle-target-bytes` are `--shuffle:queue`, `target_rows`, `max_rows` and `target_bytes`, `--join-table` is `--join:table`, `--row-join-probe-hold-bytes` is `--join:row_probe_hold_bytes`, `--no-runtime-filters` is `--join:runtime_filters=false`, `--force-runtime-filters` is `--join:force_runtime_filters=true`, `--cascade-aggregates` is `--aggregate:cascade_global=true`, `--no-partial-aggregates` is `--aggregate:partial=false`, `--late-materialization=off` is `--late_materialization:enabled=false`, `--late-materialization-max-rows` and `--late-materialization-min-savings` are `--late_materialization:max_rows` and `min_savings`, `--nocbo` is `--optimizer:cbo=false`, `--dump-passes` is `--optimizer:dump_passes=true`, `--instrumentation operators,group_predicate` is `--instrumentation:operators=true` and `--instrumentation:row_group_predicate=true`, `--jit-cache-dir` is `--jit:cache_dir`, `--arrow-memory-pool` is `--memory:allocator`.
 
 Values are plain: `true` or `false` for booleans, decimal integers (no suffixes), plain numbers, and the listed names for enums. Sizes are in rows or bytes as the description says.
 
@@ -65,7 +65,7 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `table` | `row\|symmetric` | `row` | Hash table of an inner equi-join with a fixed build side. |
+| `table` | `row\|symmetric` | `row` | Hash table of equi-joins with a fixed build side: `row` serves inner, outer, SEMI and ANTI joins. |
 | `row_probe_hold_bytes` | `int, min 0` | `16777216` | Probe bytes a row join task holds while its build runs; 0 disables the hold. |
 | `shared_max_aggregate_groups` | `int, min 0` | `65536` | Largest estimated group count of a partial aggregate above a shared build table whose groups the join key splits; more groups keep the partitioned join. |
 | `runtime_filters` | `true\|false` | `true` | Push join runtime filters to the probe side scans. |
@@ -138,11 +138,11 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 |---|---|---|---|
 | `backend` | `llvm\|vm\|tpde` | `llvm` | Where generated kernels run: `llvm` (native code from the JIT), `vm` (the Qumir interpreter, one instance per worker) or `tpde` (native code from the TPDE backend of Qumir, no JIT cache; only in `QDB_ENABLE_TPDE` builds, see [TPDE backend](Kernel-compilation-details#tpde-backend)). Plan export ignores it; qdbd compiles its kernel image with it and fails the query on `vm` (PR #714, not merged yet). Experimental: `vm` may crash the process on queries hitting known Qumir VM gaps (QumirLabs/qumir#180-#182, fixes in qumir#184, #185, #188). See [Kernel runner VM plan](Kernel-runner-VM-plan). Added by PR #470, not merged yet. |
 
-### [io]
+### [memory]
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `arrow_memory_pool` | `auto\|system\|default\|jemalloc\|mimalloc` | `auto` | Allocator behind parquet reads. |
+| `allocator` | `system\|extent\|arrow` | `system` | Memory of the kernel heap and of parquet reads (including the I/O and decompression buffers), for the whole process; `qdb` and `qdbd` both apply it. `system`: malloc and Arrow's system pool. `extent`: blocks of 64 KiB and more from a process-wide extent arena, smaller ones as `system`; Linux only, `system` elsewhere. `arrow`: Arrow's default pool (mimalloc/jemalloc) for both. Replaced `[io] arrow_memory_pool`. |
 
 ### [net]
 
