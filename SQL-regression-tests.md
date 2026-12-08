@@ -1,6 +1,6 @@
 # SQL query regression tests
 
-The suite runner was introduced in [PR #101](https://github.com/resetius/qumirdb/pull/101). [PR #105](https://github.com/resetius/qumirdb/pull/105) adds the TPC-H/TPC-DS suites, execution settings at suite/case scope, and duplicate output column support. [PR #107](https://github.com/resetius/qumirdb/pull/107) adds persistent JIT caching and diagnostics. Floating-point tolerance support is in [PR #111](https://github.com/resetius/qumirdb/pull/111); the settings below require that change.
+The suite runner was introduced in [PR #101](https://github.com/resetius/qumirdb/pull/101). [PR #105](https://github.com/resetius/qumirdb/pull/105) adds the TPC-H/TPC-DS suites (the TPC-H suite was later removed: the `nightly-tpc` workflow runs TPC-H at SF1), execution settings at suite/case scope, and duplicate output column support. [PR #107](https://github.com/resetius/qumirdb/pull/107) adds persistent JIT caching and diagnostics. Floating-point tolerance support is in [PR #111](https://github.com/resetius/qumirdb/pull/111); the settings below require that change.
 
 `test_reg` uses one `TQueryCase` and one `RegQuery` check for SQL cases. A case
 without table bindings checks its raw logical plan. A case with table bindings
@@ -21,8 +21,9 @@ LIMIT/OFFSET, duplicate rows, self joins, and an empty-table override. They run
 with fixed fixture statistics in the single-threaded and threaded schedulers.
 There is no join-order matrix applied to the whole suite.
 
-The `tpch` and `tpcds` suites check optimized plans for 22 TPC-H queries and
-103 TPC-DS statements. They set `"execute": false`, so each SQL case has one
+The `tpcds` suite checks optimized plans for 103 TPC-DS statements. The `tpch`
+suite was removed (#880): `nightly-tpc` executes TPC-H at SF1 and compares the
+results. The suite sets `"execute": false`, so each SQL case has one
 `plan` check using real schemas and statistics. Each fixture contains at
 most ten rows sampled from the local benchmark Parquet files, with the original
 column names, integer widths, and nullability. DATE32 values use Qumir's `i32`
@@ -31,7 +32,7 @@ boundary. Statistics are computed for these small inputs. The four TPC-DS cases
 that previously contained two statements now have one SQL file per statement,
 so both parts are checked. Fixture provenance is recorded in each suite's README.
 
-TPC-H/TPC-DS result goldens are omitted while execution is disabled. A case can
+TPC-DS result goldens are omitted while execution is disabled. A case can
 enable execution and create its result expectation through `--canonize`.
 Review those rows against the intended SQL semantics: [#102](https://github.com/resetius/qumirdb/issues/102)
 tracks empty-input aggregate behavior, and [#103](https://github.com/resetius/qumirdb/issues/103)
@@ -99,7 +100,7 @@ uses the suite's declared `single`/`threaded` variants.
 
 `estimates` is a manifest-level boolean (default `false`; a non-boolean value is
 rejected). Plan goldens print ` (rows≈… cost≈…)` only in suites that set it to
-`true`: `selectivity`, `keyless_joins`, `tpch` and `tpcds`.
+`true`: `selectivity`, `keyless_joins` and `tpcds`.
 
 The runner derives golden paths from SQL paths: `cases/<path>.sql` maps to
 `goldens/<path>.plan` and, for executing cases, `goldens/<path>.result.json`.
