@@ -174,9 +174,10 @@ rows marked "later" become relevant when the hash scheme gains those functions.
 
 `ApplyWindowTopK` (PR #749, `docs/arch/optimizations.md` 2.10) puts a partial copy of a
 ranking window below the window when a filter bounds the rank. Since PR #902 the partial
-window carries the bound itself (`TWindowOperator::TopK`, plan text `window partial
-top=K`, sexpr `(partial K)`) and keeps only the rows it ranks at most `K`; there is no
-filter between the two windows. Terms: `K` is the greatest rank that passes the conjunct;
+window carries the bound itself (`TWindowOperator::TopK`: the function and `K`; plan text
+`window partial rank top=K`, sexpr `(partial rank K)`), computes no column and keeps only
+the rows it ranks at most `K`; there is no filter between the two windows. Terms: `K` is
+the greatest rank that passes the conjunct, the smallest one over all conjuncts;
 a *compaction* sorts the lane's rows collected so far with the window's radix sort and keeps
 the first `K` ranks of every partition (`qdb_window_top` -> `window_keep_top`).
 
@@ -187,6 +188,8 @@ the first `K` ranks of every partition (`qdb_window_top` -> `window_keep_top`).
 | `rank = b` | `floor(b)` | `top=K`, `rank` |
 | `row_number` in any of the above | as above | `top=K`, `row_number` (any `K` of tied rows) |
 | `b <= 0`, `rank < 1` | `0` | keeps no rows |
+| `b` NaN | none | no partial window (#449) |
+| `dense_rank` in any of the above | none | no partial window: `window_keep_top` has no `dense_rank` rule |
 | `b` not an integer or float constant (a column, a decimal) | none | no partial window |
 
 - **When it compacts.** `TWindowProcessor::Add` compacts when the rows added since the last
@@ -196,8 +199,11 @@ the first `K` ranks of every partition (`qdb_window_top` -> `window_keep_top`).
   it. `Next` materializes only the kept rows (`qdb_window_run`, `do_sort = false`).
 - **Memory.** The input batches stay in the row store until the task finishes, as before;
   only the row ids are compacted.
-- **Browser runtime.** It runs the partial window as a plain window and ignores `TopK`;
-  without the filter all rows reach the final window, which ranks and filters them exactly.
+- **Browser runtime.** The export gives the window stage `topK`; `runSortKernelRowSets`
+  then calls `qdb_window_top` once over all rows (no compactions) and materializes the kept
+  rows with `qdb_window_run` without a second sort.
+- **Entries.** `TWindowTopDispatch` calls entry 1 of the program; `CompileWindow` throws when
+  a partial window would also get the range entries.
 - **Measurements (Mac M5 Pro, 18 cores, master 2681c42a vs f47e5ad2; full A/B in the
   [PR comment](https://github.com/QumirLabs/qumirdb/pull/902#issuecomment-7557253850)).**
   q67 SF100: partial window 65.2 (+ 0.5 filter) -> 7.65 core-s, output 48.8M -> 19.8K rows,

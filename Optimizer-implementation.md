@@ -76,37 +76,44 @@ conjuncts over PARTITION BY columns below it. Terms:
 - *Ranking function*: `rank`, `dense_rank`, `row_number` (`IsRankingWindowFunction`). SQL
   accepts only `rank()`; `row_number` comes from a correlated `LIMIT`, which the builder
   plans as `row_number() <= offset + limit AND row_number() > offset`. `dense_rank` has no
-  kernel yet; the rule treats it like `rank`.
+  kernel yet.
 - *Rank bound*: a top-level conjunct `r <= K`, `r < K`, `K >= r`, `K > r` or `r = K` of
-  the filter directly above the window, where `r` is an output of that window and `K` folds
-  to a number (`TConstFolder::FoldNumber`: `100`, `2 + 4`). The partial filter repeats the
-  bound over the local rank; for `r = K` it keeps `local <= K`.
-- *Partial top-K*: `filter (<bound over __topk_n__>)` over
-  `window partial ... fns=[__topk_n__=<the same function>]`, inserted between the window
-  and its input. The window and the original filter stay unchanged above it.
-  `__topk_n__` is numbered across the query.
+  the filter directly above the window, where `r` is a `rank` or `row_number` output of that
+  window and `K` folds to a number (`TConstFolder::FoldNumber`: `100`, `2 + 4`); `K` is the
+  greatest rank that passes (`r = K` keeps the ranks `<= K`). A NaN bound gives none: how NaN
+  compares is still open (#449).
+- *Partial top-K*: `window partial <function> top=K` (sexpr `(partial rank K)`,
+  `TWindowOperator::TopK`), inserted between the window and its input, with the smallest
+  `K` of all rank bounds. It computes no column: it keeps the rows of its lane that the
+  function ranks at most `K` (`qdb_window_top` -> `window_keep_top`, see
+  [Window parallelism](Window-parallelism#partial-top-k-below-a-bounded-ranking-window-pr-902-not-merged-yet)).
+  The window and the original filter stay unchanged above it.
 - *Partial window* (`TWindowOperator::Partial`): lowered by `LowerUnary`, one window task
   per input lane over that lane's rows, before the hash shuffle by the partition keys (or the
   gather of a window without PARTITION BY). Its output keeps the input lane count.
 
 Why the result is exact: the rows of one lane are a subset of their partition, so a row's
-local rank is at most its global rank (`dense_rank`: the same for distinct keys). Every row
-with global rank `<= K` passes the partial filter, and so do all rows ordered before it and
-its peers, so the window above computes the same rank for it. A row with global rank `> K`
-still has at least `K` surviving rows strictly before it and fails the original filter.
-For `row_number` the partial filter keeps `K` rows per lane and partition; a dropped row has
-`K` surviving rows not after it, so the `K` rows the window picks are a valid first `K` of the
-whole partition, ties broken one of the ways the unrewritten plan may break them.
+local rank is at most its global rank. Every row with global rank `<= K` is kept by the
+partial window, and so are all rows ordered before it and its peers, so the window above
+computes the same rank for it. A row with global rank `> K` still has at least `K` kept rows
+strictly before it and fails the original filter. For `row_number` the partial window keeps
+`K` rows per lane and partition; a dropped row has `K` kept rows not after it, so the `K`
+rows the window picks are a valid first `K` of the whole partition, ties broken one of the
+ways the unrewritten plan may break them. A `dense_rank` bound would need every row whose
+local dense rank is `<= K`, more than the rank rule keeps, so it gets no partial window
+(`BuildWindowProgramAst` throws for a top-K function other than `rank` and `row_number`).
 
 | SQL construct | Variants | Rule |
 |---|---|---|
 | `SELECT * FROM (SELECT ..., rank() OVER (PARTITION BY p ORDER BY o) AS r FROM t) x WHERE r <= K` | `r < K`, `K >= r`, `K > r`; K a constant expression; `K <= 0` (nothing survives) or above the partition size (everything survives); several PARTITION BY keys, NULL partition or order keys | partial top-K on `rank` |
 | `WHERE r = K` (top row per group with `K = 1`) | `K = r` | partial top-K with `local <= K`; the original filter keeps `r = K` |
-| the same with further conjuncts | `WHERE r <= K AND r > M AND x = 1` | partial top-K from the first rank bound; the other conjuncts stay in the original filter |
+| the same with further conjuncts | `WHERE r <= K AND r > M AND x = 1`, `r <= 100 AND r < 6` | partial top-K from the smallest rank bound (`top=5`); all conjuncts stay in the original filter |
 | `rank() OVER (ORDER BY o)` without PARTITION BY | as above | partial top-K per lane before the gather into the single window task |
 | correlated `(SELECT x FROM v WHERE v.a = t.a ORDER BY e LIMIT n OFFSET m)` | ties on `e`, `LIMIT 0`, no ORDER BY | partial top-K on `row_number` |
 | `rank()` or `dense_rank()` without ORDER BY | | not applied: every row is a peer with rank 1, nothing would be dropped |
-| the same window computes another function | `sum(x) OVER w, rank() OVER w AS r ... WHERE r <= K` (one window node for one spec) | not applied: `sum`, `avg`, `max` read rows the partial filter drops |
+| `dense_rank() ... WHERE r <= K` | | not applied: the partial window keeps only `rank` or `row_number` bounds |
+| a NaN bound | `r <= (1e308 * 10) - (1e308 * 10)` | not applied: the result depends on how NaN compares (#449) |
+| the same window computes another function | `sum(x) OVER w, rank() OVER w AS r ... WHERE r <= K` (one window node for one spec) | not applied: `sum`, `avg`, `max` read rows the partial window drops |
 | the filter's window computes other functions, the ranking window is below it | `rank() OVER w1 AS r, sum(x) OVER w2 ... WHERE r <= K` | not applied: the rule looks only at the window directly under the filter |
 | the ranking window is above another window | `sum(x) OVER w2, rank() OVER w1 AS r ... WHERE r <= K` | partial top-K between the two windows; the lower window still sees every row |
 | a bound that is not a constant | `r <= x`, `r <= p` (even a partition key) | not applied |
@@ -120,7 +127,7 @@ whole partition, ties broken one of the ways the unrewritten plan may break them
 Notes:
 
 - The rule does not consult estimates. When the lanes hold few rows per partition, the
-  partial filter drops little and the plan pays one extra lane-parallel sort: 4M rows,
+  partial window drops little and the plan pays one extra lane-parallel sort: 4M rows,
   5 partitions, 4 workers, a K that drops nothing took 0.30 s wall and 0.82 s CPU against
   0.34 s and 0.60 s without the rule (review of PR #749).
 - `window partial` is meaningful only under the filter and window the rule puts above it.
