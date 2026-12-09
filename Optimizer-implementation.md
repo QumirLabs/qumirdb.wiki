@@ -144,7 +144,7 @@ Notes:
 ## Which CTE reference is inlined
 
 How `ChooseCteReuse`
-([cte_reuse.cpp](https://github.com/QumirLabs/qumirdb/blob/1d1622c5/qdb/plan/passes/cte_reuse.cpp), PR #904,
+([cte_reuse.cpp](https://github.com/QumirLabs/qumirdb/blob/21fdf9c1/qdb/plan/passes/cte_reuse.cpp), PR #904,
 in review) decides between inlining every reference to a shared definition and materializing it once. It runs in
 the CTE phase after `PropagateCteDemands`, before `ApplyCteReuse` and `AttachRuntimeFilters`. Terms:
 
@@ -162,10 +162,12 @@ the CTE phase after `PropagateCteDemands`, before `ApplyCteReuse` and `AttachRun
   placement as temporary uses (id 0, never published), asks `ChooseRuntimeFilter` about each copy join with
   exactly one filtered input, adds the targets of a filter published from that input with the same pass fraction,
   and removes the uses. A chained target inside a nested definition counts at its reference.
-- *Copy cost*: the lowest over the reference's filters of the definition cost in which the work at and below the
-  targets stays full and each operator above them does its own work for the share of its rows left. A join is
-  re-costed by `EstimateJoinCost` with its inputs' filtered rows; its output keeps the share of its larger input
-  (the smaller share on equal row estimates).
+- *Copy cost*: the definition cost times the lowest share over the reference's filters, where the share is the
+  definition's cost with the scans weighted 3 (`ScanWeight`) in which the work at and below the targets stays full
+  and each operator above them does its own work for the share of its rows left, over the weighted definition
+  cost. A join is re-costed by `EstimateJoinCost` with its inputs' filtered rows; its output keeps the share of its
+  larger input (the smaller share on equal row estimates). The scans of a definition read once count (it is
+  inlined into every copy); a shared one's reference counts as it is.
 
 | SQL construct | Variants | Rule |
 |---|---|---|
@@ -176,6 +178,7 @@ the CTE phase after `PropagateCteDemands`, before `ApplyCteReuse` and `AttachRun
 | the filter stays above the copy's join | a fact ⋈ dimension definition whose join output is smaller than the fact scan, filtered on the fact key | the placement score credits no join work, so the filter tests the join's output; the scan and the join run in full and the definition stays materialized |
 | the filter reaches only the build input of the copy's join | fact ⋈ dimension grouped by the dimension key or a dimension attribute, filtered on it (the second review's k4 and k) | no credit above the join: the fact input is still read, shuffled and probed in full, and the costs rate that work low next to the join's output and aggregate; materialized |
 | the copy's join publishes a filter from the filtered input into the other | a statically filtered dimension; with #903 also a runtime-filtered one (q02, q59) | the chained targets get the same pass fraction, so the join's output and the work above it are credited |
+| the filter reaches the scan under an aggregate | per-customer aggregate over `store_sales` filtered on the group key (the third review's n2-n4) | every copy reads the whole scan; with scans weighted 3 the copy costs 0.54-0.72 of the definition, so it stays materialized |
 | the filter's keys stop at the definition's root | a computed key, an aggregate over other keys, a window | no credit: the copy costs the full definition |
 | runtime filters off | `--join:runtime_filters=false` | no credit; `--join:force_runtime_filters=true` still prices by the NDV estimates |
 
@@ -200,6 +203,12 @@ Notes:
   `d_week_seq` while `store_sales` covers about 261 weeks (#113). Even at the real share the copy costs 36% of the
   definition (measured: 56% of master's query each); the costs underrate the full fact scan and filter test against
   the aggregate. Dropping the chain credit keeps k materialized but loses q02 and q59.
+- The third review of #904 (1d1622c5, on master with #903) found the scan-under-aggregate shape: n2-n4 were
+  inlined and ran 1.11-1.54x master at SF10/SF100. Per-operator CPU at SF10 (`--instrumentation:operators=true`)
+  per unit of these costs: a scan that tests a runtime filter 1.5-2.0 ns, an aggregate with its shuffle 0.26-0.68
+  ns (ratio 2.7-7.4: n4, n3, q59, k, k4), a join with its shuffle 0.7-1.6 ns, a projection about 0.5 ns. Weighting
+  scans 3 inside the copy share keeps n2-n4 materialized (0.99-1.00x) and q02 (0.51-0.57x), q59 (0.73-0.75x), q95
+  (0.18-0.21x) and n1 (0.84x) inlined; k4 and k stay inlined. Weight 4 would also materialize k (by 1%) and k4.
 - Entering references at every level walked a definition chain once per path: a 20-deep `UNION ALL` doubling chain
   took 14.2 s to EXPLAIN (0.04 s on master). One level keeps it at 0.04 s.
 - TPC-DS q95 at SF100 on the Mac: master materializes `ws_wh` and computes 776M self-join rows into 759K rowsets
