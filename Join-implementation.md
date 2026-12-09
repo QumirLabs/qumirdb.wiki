@@ -267,8 +267,8 @@ Why the probe waits for the complete filter (idle-phase study 2026-11-27, item 3
 ### Probe row groups outside the key range of a runtime filter
 
 A runtime filter also skips whole Parquet row groups of its probe side ([#898](https://github.com/QumirLabs/qumirdb/pull/898), in development), as small
-materialized aggregates skip blocks (Lang et al., "Data Blocks", SIGMOD 2016,
-[doi:10.1145/2882903.2882925](https://doi.org/10.1145/2882903.2882925)). Terms: *F* = a runtime filter;
+materialized aggregates skip buckets (G. Moerkotte, "Small Materialized Aggregates: A Light Weight Index
+Structure for Data Warehousing", VLDB 1998, pp. 476-487, [pdf](https://www.vldb.org/conf/1998/p476.pdf)). Terms: *F* = a runtime filter;
 *key range* = the smallest and largest value of one join key over F's selected build rows, two `i64`;
 *unbounded* = the range `[INT64_MIN, INT64_MAX]`, which skips nothing; *scan* = a morsel scan, a Parquet
 scan split into two or more lanes that take row groups from a shared queue; *placement* = the deepest
@@ -277,10 +277,11 @@ consumer placement of F (`PlacementCandidates(...).back()`).
 | Construct | Variants | Rule |
 |---|---|---|
 | build key type | `i8`-`i64`, `u8`-`u32`, `date` | the kernel entry `jt_key_range` of the join hash widens the range per batch (`join/key_range.oz`) |
-| | `u64`, `i128`, decimal, float, string | unbounded |
+| | DECIMAL(p ≤ 18), an `i64` | the range of its unscaled values |
+| | `u64`, `i128` (DECIMAL p > 18 included), float, string | unbounded |
 | | a NULL key with `NullsEqual` (`IS NOT DISTINCT FROM`) | unbounded: a NULL probe row may match |
 | | a NULL key otherwise | ignored: it matches nothing |
-| probe column (Parquet type) | `INT8`-`INT64`, `UINT8`-`UINT32`, `DATE32` with min/max statistics | the row group is skipped when its `[min, max]` misses the key range (`TParquetFile::MayContainIntegers`) |
+| probe column (Parquet type) | `INT8`-`INT64`, `UINT8`-`UINT32`, `DATE32`, and DECIMAL whose unscaled bounds fit `i64`, with min/max statistics | the row group is skipped when its `[min, max]` misses the key range (`TParquetFile::MayContainIntegers`); `LoadRowGroupRanges` marks these bounds `I64Bounds`, the values the scan reads (DECIMAL unscaled) |
 | | other types, no statistics, NULLs only | kept |
 | which scans | the scans lowered below F's consumer at the placement whose source column is the probe key (`RuntimeFilterScanKeys`) | through filters, projections, group keys, UNION ALL and inner joins, like the placement |
 | | across a LEFT or FULL join (TPC-DS q40) | not reached: the placement stops there |
