@@ -140,6 +140,66 @@ aggregate rule; see
 PR #387 (open) adds a run-time partial decision for keys without statistics
 (`partial_sample_rows`, `partial_max_groups`); the table above describes master without it.
 
+### Grouping sets: a table per set (PR #899, not merged yet)
+
+The rule and its sources (Agarwal et al., VLDB 1996; Gray et al., DMKD 1997) are in
+the "Grouping sets" section that the PR adds to
+[docs/arch/aggregation.md](https://github.com/QumirLabs/qumirdb/blob/master/docs/arch/aggregation.md#grouping-sets).
+`TGroupingSetsAggregateProcessor` serves both the partial aggregate of the
+parallel cascade and the single-lane aggregate. Terms: the sets are ordered by
+key count, finest first (stable, so equal counts keep their SQL order); a set's
+*parent* is the earlier set with the fewest keys that contains all of its keys;
+a *root* set has no parent and reads the input rows.
+
+| SQL | Tables (child ← parent) | Rule |
+|---|---|---|
+| `ROLLUP(a, b, c)` | `(a,b,c)` ← input, `(a,b)` ← `(a,b,c)`, `(a)` ← `(a,b)`, `()` ← `(a)` | a chain: every input row is hashed once instead of four times |
+| `CUBE(a, b)` | `(a,b)` ← input, `(a)` ← `(a,b)`, `(b)` ← `(a,b)`, `()` ← `(a)` | the smallest superset; on a tie the first one in order |
+| `GROUPING SETS ((a), (b))` | `(a)` ← input, `(b)` ← input | no superset: both are roots |
+| `GROUPING SETS ((a), (a))` | first `(a)` ← input, second `(a)` ← first | a repeated set folds its twin and gives its own rows |
+| `GROUPING SETS (ROLLUP(a), ROLLUP(b))` | `(a)`, `(b)` ← input, first `()` ← `(a)`, second `()` ← first `()` | every empty set seeds only its own grand-total group |
+
+- **Kernels.** A root table uses the stage's update kernel. A child folds partial
+  states, so it uses a second kernel compiled in the same stage: the combine
+  aggregate of `BuildGroupingSetsCombineAggregate` (`count` merges with `sum`,
+  `EmptyIsZero`). The node is `TGroupingSetsAggregateNode{Meta, Table, Merge,
+  MergeTable, Sets, NumKeys}`.
+- **Seeding.** Two `agg_dispatch` ops: `6` InitUnseeded (op 0 without the
+  empty-input groups) and `7` SeedGroup (`arg` is the set id that the group's
+  leading `__grouping_id__` key holds). A table calls op 6, and op 7 when its set is
+  empty. Op 0 still seeds all empty sets; the browser runtime and global aggregates use it.
+- **Layouts.** Kernels with empty-input groups now get a row layout (q67's
+  string keys are 2× slower in swiss). The table of an empty set holds one group
+  and starts swiss (`TAggregateTablePlan{}`, SeedGroup inserts into the swiss
+  table). A global aggregate stays swiss: `AggregateMayUseRowLayout` returns false
+  for `IsGlobal()`.
+- **Emission.** `Finish` emits one set per call in the order above. After a set
+  is emitted, its rows go to its children as a masked view: the leading set-id
+  column is replaced with the child's id and the keys outside the child are masked
+  NULL. The blocking task calls `Finish` until it returns false.
+- **Instrumentation.** The hash counters of `TOperatorInstrumentation` are
+  indexed by table (`side` = set index), and a table releases its memory counter
+  when it finishes, so `hash_memory_peak_bytes` is the peak of the live tables.
+- **Browser runtime.** `browser_runtime.js` keeps its own one-table loop (each
+  batch replayed once per set, op 0); it runs one lane and is unchanged.
+- **Open point.** The sets have no group estimates, so every table starts at the
+  default capacity and grows (q67 SF100: 594 growth events over 18 partial tasks,
+  master's single table 342).
+- **Measurements (Mac M5 Pro, 18 cores, master 2681c42a vs 6817c21f, one hot run
+  with `--instrumentation:operators=true`; full A/B in the
+  [PR comment](https://github.com/QumirLabs/qumirdb/pull/899#issuecomment-7556973579)).**
+
+  | Query | Partial grouping sets, core-s | Hash memory peak | Wall, best hot |
+  |---|---|---|---|
+  | q67 SF100 | 124.1 -> 25.4 | 25.1 -> 11.5 GB | 14.21 -> 8.27 s |
+  | q67 SF10 | 8.90 -> 2.67 | 3.10 -> 1.24 GB | 1.03 -> 0.66 s |
+  | q22 SF100 | 30.3 -> 6.7 | 0.14 -> 0.04 GB | 2.02 -> 0.75 s |
+  | q22 SF10 | 6.78 -> 1.75 | 0.07 -> 0.02 GB | 0.48 -> 0.21 s |
+
+  Against DuckDB 2.0.1 on the same machine (best hot): q67 SF100 2.67x -> 1.60x,
+  q22 SF100 4.36x -> 1.46x. The other grouping-sets queries of TPC-DS stay within
+  noise or gain (q18 0.87, q86 0.90, q70 0.92 at SF100).
+
 ### Bound sweep for the global cascade (2026-10-29)
 
 Where the global cascade starts to pay off on a warm JIT cache. One Parquet
