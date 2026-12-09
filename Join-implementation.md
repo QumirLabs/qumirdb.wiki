@@ -200,8 +200,7 @@ build-side hash shuffle of F that adds the join-key hash of each build row to it
 (`rf_build`); *probe* = a `TRuntimeFilterTask` of F, usually right above the probe scan; *cap* =
 `MaxKeys`, 16,384 distinct hashes, the most an exact filter holds; *Bloom bytes* = the size
 `ChooseRuntimeBloomBytes` fixes at lowering, 12 bits (`RuntimeBloomBitsPerRow`) per estimated build row,
-rounded up to a power of two, within [2 MiB, `bit_floor(cache_bytes / 4)`], 8 MiB by default (`[memory] cache_bytes`,
-[#895](https://github.com/QumirLabs/qumirdb/pull/895), not merged yet; 64 MiB before it); *shared Bloom* = the one
+rounded up to a power of two, within [2 MiB, 64 MiB] (`MaxRuntimeBloomBytes`); *shared Bloom* = the one
 `TRuntimeFilterBloom` of that size that all lanes of F in a process fill. Before [#855](https://github.com/QumirLabs/qumirdb/pull/855) every lane kept a
 fragment of its own, so the size was capped at `bit_floor(128 MiB / (lanes + 1))`, 1 MiB at 119 lanes
 ([#232](https://github.com/QumirLabs/qumirdb/issues/232)).

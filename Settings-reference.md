@@ -143,7 +143,6 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `allocator` | `system\|extent\|arrow` | `system` | Memory of the kernel heap and of parquet reads (including the I/O and decompression buffers), for the whole process; `qdb` and `qdbd` both apply it. `system`: malloc and Arrow's system pool. `extent`: blocks of 64 KiB and more from a process-wide extent arena, smaller ones as `system`; Linux only, `system` elsewhere. `arrow`: Arrow's default pool (mimalloc/jemalloc) for both. Replaced `[io] arrow_memory_pool`. |
-| `cache_bytes` | integer >= 1048576 | `33554432` (32 MiB) | The last-level cache one core shares with its neighbours, in bytes: the L3 of an AMD CCX, an Apple cluster's L2 and system cache. A runtime Bloom filter is at most a quarter of it, `bit_floor(cache_bytes / 4)`, so that its random probes stay in the cache; the default, the L3 of an AMD Zen 3 CCX, gives 8 MiB. `qdbd` reads it from its config; the node that lowers a query fixes the filter size for every fragment. Added by PR #895, not merged yet. |
 
 ### [net]
 
