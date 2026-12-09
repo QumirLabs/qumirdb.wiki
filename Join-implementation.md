@@ -282,8 +282,8 @@ consumer placement of F (`PlacementCandidates(...).back()`).
 | | a NULL key otherwise | ignored: it matches nothing |
 | probe column (Parquet type) | `INT8`-`INT64`, `UINT8`-`UINT32`, `DATE32`, and DECIMAL whose unscaled bounds fit `i64`, with min/max statistics | the row group is skipped when its `[min, max]` misses the key range (`TParquetFile::MayContainIntegers`); `LoadRowGroupRanges` marks these bounds `I64Bounds`, the values the scan reads (DECIMAL unscaled) |
 | | other types, no statistics, NULLs only | kept |
-| which scans | the scans lowered below F's consumer at the placement whose source column is the probe key (`RuntimeFilterScanKeys`) | through filters, projections, group keys, UNION ALL and inner joins, like the placement |
-| | across a LEFT or FULL join (TPC-DS q40) | not reached: the placement stops there |
+| which scans | the scans lowered below F's consumer at the placement whose source column is the probe key (`RuntimeFilterScanKeys`) | through filters, projections, group keys, UNION ALL, inner joins and the preserved input of outer, semi and anti joins, like the placement ([below](#runtime-filter-placement-across-joins)) |
+| | in a null-extended input, below a FULL join | not reached: the placement stops there |
 | | a scan of one lane (no morsels) | not pruned |
 | when | a morsel taken after F is published | its row groups outside the range are dropped before the reader opens them; an empty morsel is skipped |
 | | a morsel taken before | read whole: a scan never waits for F, no dependency edge is added |
@@ -315,10 +315,54 @@ Row groups skipped on TPC-DS SF100 (M5 Pro, 18 threads; best hot of 2 rounds x 3
 | q16 | `catalog_sales` (231), by `cs_ship_date_sk` | 208 | 0.599 | 0.507 |
 | q99 | `catalog_sales` (231), by `cs_ship_date_sk` | 164 | 0.603 | 0.485 |
 | q54 | `catalog_sales` and `web_sales` (346) | 227 | 0.713 | 0.561 |
-| q40 | `catalog_sales` (231) | 0: the placement stops at the LEFT join | 0.794 | 0.770 |
+| q40 | `catalog_sales` (231) | 0: the placement stopped at the LEFT join, reached by [#900](https://github.com/QumirLabs/qumirdb/pull/900) | 0.794 | 0.770 |
 
 Whole suites, sum of best hot: TPC-DS SF1 / SF10 / SF100 -1.6% / -5.4% / -5.8% (geomean -3.6% / -10.6% /
 -18.0%); TPC-H SF1 / SF10 / SF100 within +-0.2%.
+
+
+### Runtime filter placement across joins
+
+A runtime filter's consumer may move below a join of its probe side into one input ([#900](https://github.com/QumirLabs/qumirdb/pull/900), in
+development). Terms: *F* = a runtime filter; *key input* = the join input whose columns hold every probe key
+of F; *preserved input* = an input whose rows reach the join output without NULL extension. A runtime filter
+is a predicate on its probe keys, so it goes where a WHERE predicate on those columns goes: a selection on the
+columns of the preserved input commutes with an outer join, `σ(A ⟕ B) = σ(A) ⟕ B`, and with a semi or anti
+join, while one on the null-extended input does not (C. Galindo-Legaria and A. Rosenthal, "Outerjoin
+Simplification and Reordering for Query Optimization", ACM TODS 22(1), 1997,
+[doi:10.1145/244810.244812](https://doi.org/10.1145/244810.244812)).
+
+| Construct | Variants | Rule |
+|---|---|---|
+| `a JOIN b` | the keys are columns of `a` (or of `b`) | F may move into that input |
+| | keys of both inputs | F stays above the join |
+| `a LEFT JOIN b` (`RIGHT` mirrored) | keys of `a`, the preserved input | F may move into `a`, whatever the join above F's producer rejects: the output rows of an `a` row depend only on that row and `b` |
+| | keys of `b`, the null-extended input | F stays above: dropping `b` rows turns matched `a` rows into NULL-extended ones, which a NULL-equal key (`INTERSECT`) can match. A parent that rejects the NULLs has already made the join inner (`SimplifyOuterJoins`), and F then enters `b` as through an inner join |
+| `a FULL JOIN b` | any keys | F stays above: both inputs are null-extended |
+| semi and anti joins (`IN`, `EXISTS`, `NOT EXISTS`, `INTERSECT`, `EXCEPT`) | keys of the left input, the only output columns | F may move into the left input |
+| which placement | the candidates from the join down | the same cost as before: `0.75` per row at the consumer minus the filter/project/aggregate work saved above it; a join adds no credit, so on equal row estimates the deeper candidate wins |
+| row groups (above) | the scans below F's deepest placement (`RuntimeFilterScanKeys`) | the same walk: a consumer kept above a join by the cost still skips row groups of a scan below the preserved input |
+
+`JoinKeyInput` in `runtime_filters.cpp` holds the rule; `PlacementCandidates` calls it for every join.
+
+Queries whose consumers or skipped row groups change (TPC-H: none). Row groups from `--verbose
+--queue:debug_counters=true`; times from the #900 Mac A/B (Apple M5 Pro, Release, master 2681c42a, best hot of 2
+rounds x 3 hot runs in alternating order):
+
+| Query | What moves | Row groups skipped SF1 / SF10 / SF100, master -> #900 | SF10, s | SF100, s |
+|---|---|---|---|---|
+| q40 | the `date_dim` filter, from the `catalog_sales ⟕ catalog_returns` join to the `catalog_sales` scan | 0 -> 1 of 2 / 0 -> 13 of 14 / 0 -> 226 of 231 | 0.082 -> 0.027 | 0.757 -> 0.089 |
+| q80 | the three `date_dim` filters, from the LEFT joins with the returns tables to the sales scans | 0 -> 1 / 0 -> 12 / 0 -> 224, all in `catalog_sales` (the other files are not clustered by date) | 0.387 -> 0.147 | 4.440 -> 1.401 |
+| q78 | nothing: the cost keeps the filter above the anti join; its scan walk now reaches `catalog_sales` | 0 -> 1 / 0 -> 10 / 0 -> 184 | 0.408 -> 0.364 | 5.195 -> 4.632 |
+| q05 | the `wr_returned_date_sk` filter, from the LEFT join to `web_returns` | unchanged | 0.152 -> 0.135 | 1.744 -> 1.435 |
+| q38 (SF1, SF10) | the `INTERSECT` filter, across a semi join and two aggregates to the `customer ⋈ store_sales` join; new at SF1 | unchanged | 0.121 -> 0.103 | plan unchanged |
+| q14_1, q14_2 (SF1) | the `INTERSECT` filter, from a semi join to the `item AS iss` scan; it rejects nothing in either place | unchanged | plan unchanged | plan unchanged |
+
+q38 at SF1 is 6 ms slower (0.020 -> 0.027 s): the `store_sales` branch now waits for the `web_sales` branch that builds
+the new filter, a wait the cost does not price (inner-join crossings have the same gap).
+
+Open: a join gets no credit in the cost, so q78's filter stays above the anti join; a filter could reach the
+null-extended input through the ON equalities, as `TransferThroughEqualities` does for inner joins.
 
 
 ## Row join table
