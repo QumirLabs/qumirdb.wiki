@@ -137,7 +137,7 @@ Notes:
 ## Which CTE reference is inlined
 
 How `ChooseCteReuse`
-([cte_reuse.cpp](https://github.com/QumirLabs/qumirdb/blob/89f510bb/qdb/plan/passes/cte_reuse.cpp), PR #904,
+([cte_reuse.cpp](https://github.com/QumirLabs/qumirdb/blob/9cf63fcc/qdb/plan/passes/cte_reuse.cpp), PR #904,
 in review) decides between inlining every reference to a shared definition and materializing it once. It runs in
 the CTE phase after `PropagateCteDemands`, before `ApplyCteReuse` and `AttachRuntimeFilters`. Terms:
 
