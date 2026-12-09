@@ -170,6 +170,43 @@ rows marked "later" become relevant when the hash scheme gains those functions.
 4. Later: the histogram skew rule, relays for route outputs across qdbd nodes, and the
    "later" rows of the function table as those functions reach exec.
 
+## Partial top-K below a bounded ranking window (PR #902, not merged yet)
+
+`ApplyWindowTopK` (PR #749, `docs/arch/optimizations.md` 2.10) puts a partial copy of a
+ranking window below the window when a filter bounds the rank. Since PR #902 the partial
+window carries the bound itself (`TWindowOperator::TopK`, plan text `window partial
+top=K`, sexpr `(partial K)`) and keeps only the rows it ranks at most `K`; there is no
+filter between the two windows. Terms: `K` is the greatest rank that passes the conjunct;
+a *compaction* sorts the lane's rows collected so far with the window's radix sort and keeps
+the first `K` ranks of every partition (`qdb_window_top` -> `window_keep_top`).
+
+| Conjunct | `K` | Partial window |
+|---|---|---|
+| `rank <= b`, `b >= rank` | `floor(b)` | `top=K`, `rank` |
+| `rank < b`, `b > rank` | `ceil(b) - 1` | `top=K`, `rank` |
+| `rank = b` | `floor(b)` | `top=K`, `rank` |
+| `row_number` in any of the above | as above | `top=K`, `row_number` (any `K` of tied rows) |
+| `b <= 0`, `rank < 1` | `0` | keeps no rows |
+| `b` not an integer or float constant (a column, a decimal) | none | no partial window |
+
+- **When it compacts.** `TWindowProcessor::Add` compacts when the rows added since the last
+  compaction reach both `TopChunkRows` (16384) and the rows the last one kept. A
+  compaction that keeps more than half of its rows (many partitions with fewer than `K`
+  rows) turns compaction off; `Next` then sorts and cuts the lane once, as master sorted
+  it. `Next` materializes only the kept rows (`qdb_window_run`, `do_sort = false`).
+- **Memory.** The input batches stay in the row store until the task finishes, as before;
+  only the row ids are compacted.
+- **Browser runtime.** It runs the partial window as a plain window and ignores `TopK`;
+  without the filter all rows reach the final window, which ranks and filters them exactly.
+- **Measurements (Mac M5 Pro, 18 cores, master 2681c42a vs f47e5ad2; full A/B in the
+  [PR comment](https://github.com/QumirLabs/qumirdb/pull/902#issuecomment-7557253850)).**
+  q67 SF100: partial window 65.2 (+ 0.5 filter) -> 7.65 core-s, output 48.8M -> 19.8K rows,
+  wall 14.52 -> 11.06 s; SF10: 4.43 -> 0.86 core-s, wall 1.04 -> 0.83 s. Materializing only
+  the kept rows alone gave 2.1 core-s on SF10; the rest of the gain is sorting 16K-row runs
+  instead of whole lanes. q44 and q70 rank a few thousand rows and do not change. With #899
+  (grouping sets, a table per set) applied too, q67 SF100 takes 4.88 s (master 13.93 s); in
+  the paired run with DuckDB 2.0.1 on the same machine 5.06 s vs DuckDB's 5.26 s.
+
 ## Measurements
 
 Details are in the PRs (alternating runs, master `c145b302`, Mac M5 Pro shared with other
