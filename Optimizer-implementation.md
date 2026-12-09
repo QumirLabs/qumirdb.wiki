@@ -137,26 +137,32 @@ Notes:
 ## Which CTE reference is inlined
 
 How `ChooseCteReuse`
-([cte_reuse.cpp](https://github.com/QumirLabs/qumirdb/blob/9cf63fcc/qdb/plan/passes/cte_reuse.cpp), PR #904,
+([cte_reuse.cpp](https://github.com/QumirLabs/qumirdb/blob/903032ed/qdb/plan/passes/cte_reuse.cpp), PR #904,
 in review) decides between inlining every reference to a shared definition and materializing it once. It runs in
 the CTE phase after `PropagateCteDemands`, before `ApplyCteReuse` and `AttachRuntimeFilters`. Terms:
 
 - *Definition cost*: `Stats_->Cost` of the definition's root.
 - *Spool cost*: the output bytes of the demanded columns × (`SpoolWriteCostPerByte` + n × `SpoolReadCostPerByte`),
   both 1.0, for n references.
-- *Reach* of a reference: the most selective runtime filter that a join of the main plan or of a definition would
-  publish by `ChooseRuntimeFilter`'s NDV path and whose placement candidates include the reference
-  (`ExpectedRuntimeFilterReach`). The filtered-build fallback has no pass fraction and gives no reach.
-- *Copy cost*: the definition cost, with each operator above the reach's deepest placement inside the definition
-  (`DeepestRuntimeFilterTargets`) doing its own work for the pass fraction of its rows. The work at and below the
-  placement, the scans, stays full.
+- *Filter in a reference*: a runtime filter that `ChooseRuntimeFilter` places inside the reference, as
+  `AttachRuntimeFilters` will after inlining. Before `ApplyCteReuse`, `PlacementCandidates` enters a `cte-ref`
+  into its definition's plan and the reference adds no work, so the scoring (`BestScoredPlacement`) picks the
+  placement it will pick in the inlined copy. `InlinedReferenceRuntimeFilters` walks each plan root (main and every
+  definition) once, one decision per join, and keeps the targets that lie inside a reference with the NDV pass
+  fraction. Only the outermost reference on the path is credited; the filtered-build fallback has no pass fraction
+  and gives none.
+- *Copy cost*: the lowest over the reference's filters of the definition cost in which the work at and below the
+  filter's targets stays full and each operator above them does its own work for the pass fraction of its rows. A
+  join above a target on one input is re-costed by `EstimateJoinCost` with that input's rows and its output scaled;
+  its other input is read and hashed in full.
 
 | SQL construct | Variants | Rule |
 |---|---|---|
 | a definition referenced once | | inlined |
 | a shared definition without statistics | | materialized |
-| a shared definition, no reference reached by a runtime filter | | materialized when definition cost + spool cost < n × definition cost |
-| a shared definition, a reference under a semi or inner join whose other input has few distinct keys | `WHERE k IN (SELECT k FROM c)` over a filtered outer table (TPC-DS q95), `JOIN c ON c.k = d.k` with a filtered dimension `d` (q02, q59) | inlined when the sum of the copy costs (n × definition cost for references without reach) < definition cost + spool cost |
+| a shared definition, no filter in any reference | | materialized when definition cost + spool cost < n × definition cost |
+| a shared definition, a reference under a semi or inner join whose other input has few distinct keys | `WHERE k IN (SELECT k FROM c)` over a filtered outer table (TPC-DS q95), `JOIN c ON c.k = d.k` with a filtered dimension `d` (q02, q59) | inlined when the sum of the copy costs (n × definition cost for references without filters) < definition cost + spool cost |
+| the filter stays above the copy's join | a fact ⋈ dimension definition whose join output is smaller than the fact scan, filtered on the fact key | the placement score credits no join work, so the filter tests the join's output; the scan and the join run in full and the definition stays materialized |
 | the filter's keys stop at the definition's root | a computed key, an aggregate over other keys, a window | no credit: the copy costs the full definition |
 | runtime filters off | `--join:runtime_filters=false` | no credit; `--join:force_runtime_filters=true` still prices by the NDV estimates |
 
@@ -165,11 +171,16 @@ Notes:
 - The spool gets no runtime filter of its references: no reference reads before the whole definition is written,
   and the filter exists only after the reference's outer side has run. A filter on a materialized reference
   (`use-filter` on the consumer's project) only drops rows the spool has already computed.
-- A join's own work above the placement is scaled by the pass fraction even when only one of its inputs is
-  filtered. That is right when the output dominates (q95's self-join: 16.6B of its 17.8B is output) and
-  optimistic for a join whose unfiltered probe input dominates: TPC-DS q59 with #904 alone is 3-4% slower at
-  SF10/SF100, because the filter on `date_dim` does not cut the `store_sales` probe; #903 chains it into the scan
-  (0.73x master at SF100).
+- The first version of #904 (9cf63fcc) credited a reference reached by any placement candidate and costed the copy
+  at the deepest one. The review found the fact ⋈ dimension shape above: `store_sales ⋈ date_dim` referenced twice
+  under selective `customer` filters was inlined and ran 1.80x master at SF10, 1.89x at SF100 (1.74x and 1.91x
+  with `item`); the filter sat on the join's output. Costing at the chosen placement keeps it materialized (1.00x).
+- The placement score charges every row at a target and credits only filter, project and aggregate stages above
+  it, never a join; a deeper filter would save the join's probe and output work. Crediting that is one model for
+  both steps, but it moves filters in many plans; not done.
+- TPC-DS q59 with #904 alone: the filter on `date_dim` (the build input of the copies' join) cuts the join's output
+  and the aggregate above it, not the `store_sales` probe; 0.99-1.04x master at SF10/SF100 over two A/B runs.
+  #903 chains the filter into the scan (0.73-0.74x master).
 - TPC-DS q95 at SF100 on the Mac: master materializes `ws_wh` and computes 776M self-join rows into 759K rowsets
   of 1024 rows: 10.2M task executions, 1.78M empty ready-queue polls, 60.7 s CPU, 3.86 s; 42% of busy CPU in the
   scheduler, 31% spin. Inlined (#904): 7.1M tasks, 45 s CPU, 2.69 s; the second copy still runs in full
