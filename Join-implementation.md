@@ -159,9 +159,12 @@ doubled when an NDV is approximate; the benefit is `probe rows * (1 - pass) * 2`
 minus `build rows * 1`, minus `build rows * 2` more unless the probe is already
 10x larger, minus `0.75` per row at the consumer, plus the filter/project/aggregate
 work saved above it; the best placement with a positive benefit wins. The
-*filtered-build fallback* admits a build input that has a filter or row-group
-predicate below it when the probe has at least 1,000,000 rows and the build at most
-`0.6 * probe` rows. `[join] force_runtime_filters = true` bypasses the estimates
+*filtered-build fallback* admits a build input that has a filter, a row-group
+predicate or a runtime filter use below it when the probe has at least 1,000,000 rows
+and the build at most `0.6 * probe` rows. `Attach` decides joins top-down, so the
+uses of an enclosing join's filter are already placed: in TPC-DS q95 the outer semi
+join filters `web_returns`, and the join of `ws_wh` with `web_returns` then publishes
+a filter into the `ws_wh` copy (PR #903). `[join] force_runtime_filters = true` bypasses the estimates
 (for measurements).
 
 ### Runtime filters across qdbd fragments

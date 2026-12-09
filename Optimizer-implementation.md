@@ -134,6 +134,52 @@ Notes:
 - A window without such a filter is parallel only across its partitions;
   [Window parallelism](Window-parallelism) (issue #324) splits large partitions.
 
+## Which CTE reference is inlined
+
+How `ChooseCteReuse`
+([cte_reuse.cpp](https://github.com/QumirLabs/qumirdb/blob/89f510bb/qdb/plan/passes/cte_reuse.cpp), PR #904,
+in review) decides between inlining every reference to a shared definition and materializing it once. It runs in
+the CTE phase after `PropagateCteDemands`, before `ApplyCteReuse` and `AttachRuntimeFilters`. Terms:
+
+- *Definition cost*: `Stats_->Cost` of the definition's root.
+- *Spool cost*: the output bytes of the demanded columns × (`SpoolWriteCostPerByte` + n × `SpoolReadCostPerByte`),
+  both 1.0, for n references.
+- *Reach* of a reference: the most selective runtime filter that a join of the main plan or of a definition would
+  publish by `ChooseRuntimeFilter`'s NDV path and whose placement candidates include the reference
+  (`ExpectedRuntimeFilterReach`). The filtered-build fallback has no pass fraction and gives no reach.
+- *Copy cost*: the definition cost, with each operator above the reach's deepest placement inside the definition
+  (`DeepestRuntimeFilterTargets`) doing its own work for the pass fraction of its rows. The work at and below the
+  placement, the scans, stays full.
+
+| SQL construct | Variants | Rule |
+|---|---|---|
+| a definition referenced once | | inlined |
+| a shared definition without statistics | | materialized |
+| a shared definition, no reference reached by a runtime filter | | materialized when definition cost + spool cost < n × definition cost |
+| a shared definition, a reference under a semi or inner join whose other input has few distinct keys | `WHERE k IN (SELECT k FROM c)` over a filtered outer table (TPC-DS q95), `JOIN c ON c.k = d.k` with a filtered dimension `d` (q02, q59) | inlined when the sum of the copy costs (n × definition cost for references without reach) < definition cost + spool cost |
+| the filter's keys stop at the definition's root | a computed key, an aggregate over other keys, a window | no credit: the copy costs the full definition |
+| runtime filters off | `--join:runtime_filters=false` | no credit; `--join:force_runtime_filters=true` still prices by the NDV estimates |
+
+Notes:
+
+- The spool gets no runtime filter of its references: no reference reads before the whole definition is written,
+  and the filter exists only after the reference's outer side has run. A filter on a materialized reference
+  (`use-filter` on the consumer's project) only drops rows the spool has already computed.
+- A join's own work above the placement is scaled by the pass fraction even when only one of its inputs is
+  filtered. That is right when the output dominates (q95's self-join: 16.6B of its 17.8B is output) and
+  optimistic for a join whose unfiltered probe input dominates: TPC-DS q59 with #904 alone is 3-4% slower at
+  SF10/SF100, because the filter on `date_dim` does not cut the `store_sales` probe; #903 chains it into the scan
+  (0.73x master at SF100).
+- TPC-DS q95 at SF100 on the Mac: master materializes `ws_wh` and computes 776M self-join rows into 759K rowsets
+  of 1024 rows: 10.2M task executions, 1.78M empty ready-queue polls, 60.7 s CPU, 3.86 s; 42% of busy CPU in the
+  scheduler, 31% spin. Inlined (#904): 7.1M tasks, 45 s CPU, 2.69 s; the second copy still runs in full
+  because its join with `web_returns` publishes no filter. With #903 that join's runtime-filtered build counts
+  as a filtered build: 121K tasks, 1,371 empty polls, 9.6 s CPU, 0.65 s; the scheduler takes 0.6% of busy CPU.
+- Open: the symmetric join emits 1024-row output batches (`JoinOutputBatchRows`), the row join 16,384
+  (`RowJoinOutputBatchRows`). On master q95, 16,384 alone took 3.79 s to 2.20 s and 10.2M tasks to 0.98M. With
+  both PRs the q95 joins emit little; the constant also sets the sort's default batch.
+- `--verbose --queue:debug_counters=true` prints the task counters (`scheduled=... empty_ready_polls=`).
+
 Source-file navigation is maintained in the repository's AGENTS.md. Detailed
 examples formerly used to reproduce optimizer plans are retained below.
 
