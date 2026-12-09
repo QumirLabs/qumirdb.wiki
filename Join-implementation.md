@@ -264,6 +264,63 @@ Why the probe waits for the complete filter (idle-phase study 2026-11-27, item 3
 | probe with the partials that arrived so far, or with the local lanes' merge | rejects keys of lanes not merged yet: wrong results, since a filter may prune only when it holds every build key | incorrect |
 | make the merge cheap | the wait is the build's input end, the transfer of the partials and a one-pass merge | taken |
 
+### Probe row groups outside the key range of a runtime filter
+
+A runtime filter also skips whole Parquet row groups of its probe side ([#898](https://github.com/QumirLabs/qumirdb/pull/898), in development), as small
+materialized aggregates skip blocks (Lang et al., "Data Blocks", SIGMOD 2016,
+[doi:10.1145/2882903.2882925](https://doi.org/10.1145/2882903.2882925)). Terms: *F* = a runtime filter;
+*key range* = the smallest and largest value of one join key over F's selected build rows, two `i64`;
+*unbounded* = the range `[INT64_MIN, INT64_MAX]`, which skips nothing; *scan* = a morsel scan, a Parquet
+scan split into two or more lanes that take row groups from a shared queue; *placement* = the deepest
+consumer placement of F (`PlacementCandidates(...).back()`).
+
+| Construct | Variants | Rule |
+|---|---|---|
+| build key type | `i8`-`i64`, `u8`-`u32`, `date` | the kernel entry `jt_key_range` of the join hash widens the range per batch (`join/key_range.oz`) |
+| | `u64`, `i128`, decimal, float, string | unbounded |
+| | a NULL key with `NullsEqual` (`IS NOT DISTINCT FROM`) | unbounded: a NULL probe row may match |
+| | a NULL key otherwise | ignored: it matches nothing |
+| probe column (Parquet type) | `INT8`-`INT64`, `UINT8`-`UINT32`, `DATE32` with min/max statistics | the row group is skipped when its `[min, max]` misses the key range (`TParquetFile::MayContainIntegers`) |
+| | other types, no statistics, NULLs only | kept |
+| which scans | the scans lowered below F's consumer at the placement whose source column is the probe key (`RuntimeFilterScanKeys`) | through filters, projections, group keys, UNION ALL and inner joins, like the placement |
+| | across a LEFT or FULL join (TPC-DS q40) | not reached: the placement stops there |
+| | a scan of one lane (no morsels) | not pruned |
+| when | a morsel taken after F is published | its row groups outside the range are dropped before the reader opens them; an empty morsel is skipped |
+| | a morsel taken before | read whole: a scan never waits for F, no dependency edge is added |
+| partials | lanes of one process | min/max of the delivered partials at publication |
+| | qdbd fragments | `TFilterPartial` carries the ranges, the export merges them; relays drop them |
+| | a partial without ranges (an abandoned lane's pass all) | F has no ranges |
+| compile cost | some consumer of F lowered before the join has a scan | the join hash kernel gets the `jt_key_range` entry and F's build lanes call it |
+| | otherwise | nothing is compiled or called |
+
+`--verbose --queue:debug_counters=true` prints `skipped_row_groups=` on each `runtime-filter` line.
+
+The scan below a probe of F is not scheduled until F is published (above), so a scan right below the probe
+checks every morsel against the range. The win needs the probe column to be clustered across row groups: in
+the TPC-DS Parquet files the fact tables follow their date key, so a filter on a date range skips most row
+groups of `catalog_sales` and `inventory`.
+
+Row groups skipped on TPC-DS SF100 (M5 Pro, 18 threads; best hot of 2 rounds x 3 hot runs, master ba9a6085):
+
+| Query | Probe table (row groups) | Skipped | master, s | #898, s |
+|---|---|---|---|---|
+| q61 | `store_sales` (407), two filters with an empty build | 407 + 407 | 1.170 | 0.014 |
+| q21 | `inventory` (386) | 371 | 0.264 | 0.070 |
+| q37 | `inventory` (386) | 373 | 0.327 | 0.092 |
+| q82 | `inventory` (386) | 371 | 0.381 | 0.164 |
+| q39_1, q39_2 | `inventory` (386) | 372 | 0.394, 0.384 | 0.180, 0.168 |
+| q26 | `catalog_sales` (231) | 186 | 0.389 | 0.121 |
+| q15 | `catalog_sales` (231) | 224 | 0.237 | 0.104 |
+| q32 | `catalog_sales` (231) | 198 | 0.353 | 0.203 |
+| q16 | `catalog_sales` (231), by `cs_ship_date_sk` | 208 | 0.599 | 0.507 |
+| q99 | `catalog_sales` (231), by `cs_ship_date_sk` | 164 | 0.603 | 0.485 |
+| q54 | `catalog_sales` and `web_sales` (346) | 227 | 0.713 | 0.561 |
+| q40 | `catalog_sales` (231) | 0: the placement stops at the LEFT join | 0.794 | 0.770 |
+
+Whole suites, sum of best hot: TPC-DS SF1 / SF10 / SF100 -1.6% / -5.4% / -5.8% (geomean -3.6% / -10.6% /
+-18.0%); TPC-H SF1 / SF10 / SF100 within +-0.2%.
+
+
 ## Row join table
 
 In master since [`53a6834`](https://github.com/resetius/qumirdb/commit/53a6834f) (#296); the references below
