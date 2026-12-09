@@ -28,6 +28,11 @@ fuzzer live in `fuzz/tables/{tpch,tpcds}/`, and the query texts that are not in
 `benchmark/` (rendered TPC-H, the split TPC-DS q14/q23/q24/q39) in
 `fuzz/seeds/{tpch,tpcds}/`.
 
+The VM kernel backend runs in PR CI through suites that set
+`"execute": ["llvm", "vm"]` (#919): `outer_join`, `keyless_joins`,
+`aggregate_subquery_arguments`, `grouping_results`, `grouping_empty`,
+`set_operations` and `cte_filter`.
+
 ## Files and table mapping
 
 Keep input JSON, SQL, and result/plan goldens in ordinary Git. A directory with
