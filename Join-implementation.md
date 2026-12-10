@@ -1,6 +1,6 @@
 # Join implementation
 
-Implementation reference checked against [`f5e786f`](https://github.com/resetius/qumirdb/commit/f5e786f35ed95cdaa452eeaf31da5bca18071771); the join table and build-side rules against [`5c5a48e8`](https://github.com/QumirLabs/qumirdb/commit/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe). Fundamental explanations remain in [docs/arch](https://github.com/resetius/qumirdb/tree/master/docs/arch).
+Implementation reference checked against [`f5e786f`](https://github.com/resetius/qumirdb/commit/f5e786f35ed95cdaa452eeaf31da5bca18071771); the join table and build-side rules against [`5c5a48e8`](https://github.com/QumirLabs/qumirdb/commit/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe), the residual rules against [`aa64a0fa`](https://github.com/QumirLabs/qumirdb/commit/aa64a0fa) (#930). Fundamental explanations remain in [docs/arch](https://github.com/resetius/qumirdb/tree/master/docs/arch).
 
 ## Generated entrypoints
 
@@ -51,7 +51,8 @@ called from `LowerJoin` in
 master `5c5a48e8`) expand each join. Terms:
 
 - *Equi-join*: `join.Keys()` is not empty. *Residual*: `join.Filter()`, a condition
-  checked per pair after the key match.
+  checked per pair after the key match. *Match*: a pair with equal keys whose residual,
+  if any, is TRUE.
 - *Build side* (`EJoinBuildSide`): `Left` or `Right` stores that input in the hash
   table first and streams the other input against it (`EJoinStreamMode::StreamRightAgainstLeft`
   / `StreamLeftAgainstRight`). `Auto` is the *symmetric mode*: both inputs are inserted
@@ -59,8 +60,8 @@ master `5c5a48e8`) expand each join. Terms:
   against it (`Symmetric` until then).
 - *Row table* (`[join] table = row`, the default): the arena of build rows behind a
   salted pointer table ([join_rows.oz](https://github.com/QumirLabs/qumirdb/blob/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe/qdb/kernel/join/join_rows.oz)),
-  `TRowJoinProcessor`; it has no adaptive mode, so it needs a fixed build side and runs no
-  residual. *Symmetric table* (`[join] table = symmetric`): the Robin Hood table with per-key
+  `TRowJoinProcessor`; it has no adaptive mode, so it needs a fixed build side; it checks
+  a residual on either build side. *Symmetric table* (`[join] table = symmetric`): the Robin Hood table with per-key
   row-id buckets, `TInnerJoinProcessor`; it serves every mode.
 - `L`, `R`: the optimizer's row estimates (`Stats_->RowCount`) of the left and right
   input. *Smaller*: fewer estimated rows. `JoinAsymmetryRatio = 10`
@@ -74,12 +75,11 @@ master `5c5a48e8`) expand each join. Terms:
 
 | SQL | Symmetric table, symmetric mode | Symmetric table, fixed build side | Row table (fixed build side) | Rule |
 |---|---|---|---|---|
-| `a JOIN b ON a.k = b.k` (inner equi-join, no residual) | an input without an estimate (or estimated empty); with `symmetric`, also when neither input is 10x smaller | `symmetric` and one input 10x smaller: build it; `symmetric` and a runtime filter: build its side | both inputs estimated: build the smaller (tie: right); a runtime filter: build its side | margin 1 with the row table, `JoinAsymmetryRatio` with `symmetric` |
-| `a JOIN b ON a.k = b.k AND a.x < b.y` (inner with residual) | no estimates, or neither input 10x smaller | one input 10x smaller, or a runtime filter | never | the row table runs no residual; a fixed side on the symmetric path makes the probe input wait, so it is taken only at `JoinAsymmetryRatio` |
-| `a LEFT JOIN b ON a.k = b.k` | no estimates | `L <= R`: build left (preserved), mark the rows the right stream matches, emit the unmarked ones at its end; a residual or a runtime filter: build left | `R < L`: build right (null-supplying), pad each unmatched left row at once | outer joins build the smaller input at any ratio; the preserved side wins a tie |
-| `a RIGHT JOIN b ON a.k = b.k` | no estimates | `R <= L`, a residual or a runtime filter: build right (preserved) | `L < R`: build left (null-supplying) | mirror of LEFT |
+| `a JOIN b ON a.k = b.k`, also with a residual `AND a.x < b.y` (inner equi-join) | an input without an estimate (or estimated empty); with `symmetric`, also when neither input is 10x smaller | `symmetric` and one input 10x smaller: build it; `symmetric` and a runtime filter: build its side | both inputs estimated: build the smaller (tie: right); a runtime filter: build its side | margin 1 with the row table, `JoinAsymmetryRatio` with `symmetric`; a residual does not change the rule |
+| `a LEFT JOIN b ON a.k = b.k` | no estimates and no residual | `L <= R`: build left (preserved), mark the rows the right stream matches, emit the unmarked ones at its end; a runtime filter, or a residual with `symmetric` or without estimates: build left | `R < L`: build right (null-supplying), pad each left row without a match at once | outer joins build the smaller input at any ratio; the preserved side wins a tie; on the symmetric table a residual needs the preserved build side, since its general outer path decides by key alone |
+| `a RIGHT JOIN b ON a.k = b.k` | no estimates and no residual | `R <= L`, a runtime filter, or a residual with `symmetric` or without estimates: build right (preserved) | `L < R`: build left (null-supplying) | mirror of LEFT |
 | `a FULL JOIN b ON a.k = b.k` | always | never | never | FULL preserves both inputs, so neither can be dropped while streaming |
-| `WHERE EXISTS (SELECT ... WHERE b.k = a.k)`, `a.k IN (SELECT b.k ...)` (LeftSemi); `NOT EXISTS` (LeftAnti) | no estimates; with a residual or `symmetric`, neither input 10x smaller: the left rows and the distinct right keys are stored | with a residual or `symmetric`: right 10x smaller, or a runtime filter: build the key-only right table; a residual: build left | a runtime filter: build the side that publishes it, before any size rule. Otherwise, no residual, both inputs estimated: build the smaller (tie: right). A right build holds the keys only and emits the probe rows on a match (SEMI) or on no match (ANTI); a left build marks the matched rows and emits the marked (SEMI) or unmarked (ANTI) ones at the end | margin 1 with the row table, `JoinAsymmetryRatio` otherwise; a NULL key never matches (`NOT IN` is still a plain anti join, [#154](https://github.com/QumirLabs/qumirdb/issues/154)); `INTERSECT`/`EXCEPT` compare NULL keys as a value |
+| `WHERE EXISTS (SELECT ... WHERE b.k = a.k)`, `a.k IN (SELECT b.k ...)` (LeftSemi); `NOT EXISTS` (LeftAnti) | no estimates and no residual; with `symmetric` and no residual, neither input 10x smaller: the left rows and the distinct right keys are stored | `symmetric` and no residual: right 10x smaller, or a runtime filter: build the key-only right table; left 10x smaller: build left; `symmetric` and a residual: build left | a runtime filter: build the side that publishes it, before any size rule. Otherwise both inputs estimated: build the smaller (tie: right); no estimates and a residual: build left. A right build emits the probe rows that have a match (SEMI) or none (ANTI) at once; a left build marks the rows that have a match and emits the marked (SEMI) or unmarked (ANTI) ones at the end | margin 1 with the row table, `JoinAsymmetryRatio` otherwise; the key-only right table of the symmetric table cannot check a residual; a NULL key never matches (`NOT IN` is still a plain anti join, [#154](https://github.com/QumirLabs/qumirdb/issues/154)); `INTERSECT`/`EXCEPT` compare NULL keys as a value |
 | `a CROSS JOIN b`, `a JOIN b ON a.x < b.y` (no equi keys) | — | — | — | nested loop, no hash table; which input is broadcast is chosen by cost, see [Joins without equi-keys](#joins-without-equi-keys-placement) below |
 
 Notes:
@@ -378,9 +378,9 @@ current hash-shuffle graph, with no change to the task graph.
 ### When it is used
 
 The table above: an equi-join whose build side is fixed by estimates or a runtime
-filter, when the join type allows a row-only build side (inner without a residual;
-LEFT/RIGHT building the null-supplying input; SEMI/ANTI without a residual, building
-either input). Still on the symmetric path: SEMI/ANTI with a residual, FULL,
+filter, when the join type allows a row-only build side (inner; LEFT/RIGHT building
+the null-supplying input; SEMI/ANTI building either input), with or without a residual
+(since #930). Still on the symmetric path: FULL,
 LeftMark, joins without estimates in symmetric mode, `[join] table = symmetric`
 (`TJoinSettings::Table`, selects the symmetric table for every join) and the browser
 plan export.
