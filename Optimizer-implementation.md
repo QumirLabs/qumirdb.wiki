@@ -85,7 +85,7 @@ conjuncts over PARTITION BY columns below it. Terms:
 - *Partial top-K*: `window partial <function> top=K` (sexpr `(partial rank K)`,
   `TWindowOperator::TopK`), inserted between the window and its input, with the smallest
   `K` of all rank bounds. It computes no column: it keeps the rows of its lane that the
-  function ranks at most `K` (`qdb_window_top` -> `window_keep_top`, see
+  function ranks at most `K` (the slot `top` in `kernel/state/window.oz` -> `window_keep_top`, see
   [Window parallelism](Window-parallelism#partial-top-k-below-a-bounded-ranking-window-pr-902-not-merged-yet)).
   The window and the original filter stay unchanged above it.
 - *Partial window* (`TWindowOperator::Partial`): lowered by `LowerUnary`, one window task

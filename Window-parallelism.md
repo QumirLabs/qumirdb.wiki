@@ -16,7 +16,7 @@ Source references are for master `c145b302`.
 - Sort key: the `PARTITION BY` keys (ascending) followed by the `ORDER BY` keys. Peers are rows
   with an equal sort key.
 - Hash scheme (master): `hash-shuffle by PARTITION BY keys, N->P -> window[P]`. Each task sorts
-  its rows by the sort key and evaluates every function in one kernel call (`qdb_window_run`).
+  its rows by the sort key and evaluates every function in one kernel call (the slot `run` of `qdb/kernel/state/window.oz`).
 - Range scheme (new): the input is range-partitioned by the whole sort key into `P` key
   ranges. Each range task sorts and evaluates its own range. Anything a function needs from
   rows outside its range reaches the task as a carry.
@@ -92,7 +92,7 @@ child[N] --1:1--> window-sample[N] --rows 1:1--> window-route[N] --rows, gather 
 - A `window-route` lane reads the splitters and then its rows. A binary search over the
   splitters gives each row its range. The comparator follows the window's sort order: the
   partition keys ascending, then the order keys with their direction and NULL placement,
-  exactly as the radix sort of `qdb_window_run` orders them. Rows are materialized per range
+  exactly as the radix sort of the slot `run` orders them. Rows are materialized per range
   and sent to that range's task.
 - The same pass counts `tail[j]`: the rows of range `j` whose partition key equals the
   partition key of `s_{j+1}`. After the last row a scan over the splitters turns these counts
@@ -140,11 +140,13 @@ rows marked "later" become relevant when the hash scheme gains those functions.
   `window-sample -sample gather-> sort[1]`; `sort -broadcast-> window-route`;
   `window-route -gather per range-> window` for the rows; and another gather per range for
   the carries.
-- One kernel program per window (`window.run.fused`). In the range scheme it gains these
-  entries: `qdb_window_run_carried` (the run with folded carries), `qdb_window_range_route`
-  (range ids and `tail` counts of one batch), `qdb_window_range_carries` (the scan) and
-  `qdb_window_range_gather` (materializes chosen rows: the sample and the per-range
-  batches). `qdb_window_run` keeps its ABI, and the browser runtime calls it.
+- One kernel program per window (`CompileWindow`; the stage is `qdb/kernel/state/window.oz`,
+  see [Kernel ABI: migrating an operator](Kernel-ABI-migrating-an-operator)). Its entries are
+  `create` and `execute`; the slots `run` (sorts, folds the carries of a key range and
+  materializes the rows) and `top` (partial windows only) hold the compiled functions. In the
+  range scheme it gains slots 2..4: `qdb_window_range_route` (range ids and `tail` counts of
+  one batch), `qdb_window_range_carries` (the scan) and `qdb_window_range_gather`
+  (materializes chosen rows: the sample and the per-range batches).
 - Graph nodes: `TWindowSampleNode` (one input; outputs: rows, sample), `TWindowRouteNode`
   (inputs: splitters, rows; outputs: `P` row outputs, then `P` carry outputs) and
   `TWindowRangeNode` (inputs: carries, rows). The sample and route tasks are fan-out tasks:
@@ -179,7 +181,7 @@ window carries the bound itself (`TWindowOperator::TopK`: the function and `K`; 
 the rows it ranks at most `K`; there is no filter between the two windows. Terms: `K` is
 the greatest rank that passes the conjunct, the smallest one over all conjuncts;
 a *compaction* sorts the lane's rows collected so far with the window's radix sort and keeps
-the first `K` ranks of every partition (`qdb_window_top` -> `window_keep_top`).
+the first `K` ranks of every partition (the slot `top` -> `window_keep_top`).
 
 | Conjunct | `K` | Partial window |
 |---|---|---|
@@ -192,18 +194,17 @@ the first `K` ranks of every partition (`qdb_window_top` -> `window_keep_top`).
 | `dense_rank` in any of the above | none | no partial window: `window_keep_top` has no `dense_rank` rule |
 | `b` not an integer or float constant (a column, a decimal) | none | no partial window |
 
-- **When it compacts.** `TWindowProcessor::Add` compacts when the rows added since the last
-  compaction reach both `TopChunkRows` (16384) and the rows the last one kept. A
+- **When it compacts.** `window_add` (kernel/state/window.oz) compacts when the rows added
+  since the last compaction reach both 16384 and the rows the last one kept. A
   compaction that keeps more than half of its rows (many partitions with fewer than `K`
-  rows) turns compaction off; `Next` then sorts and cuts the lane once, as master sorted
-  it. `Next` materializes only the kept rows (`qdb_window_run`, `do_sort = false`).
-- **Memory.** The input batches stay in the row store until the task finishes, as before;
-  only the row ids are compacted.
-- **Browser runtime.** The export gives the window stage `topK`; `runSortKernelRowSets`
-  then calls `qdb_window_top` once over all rows (no compactions) and materializes the kept
-  rows with `qdb_window_run` without a second sort.
-- **Entries.** `TWindowTopDispatch` calls entry 1 of the program; `CompileWindow` throws when
-  a partial window would also get the range entries.
+  rows) turns compaction off; the output call then sorts and cuts the lane once.
+  It materializes only the kept rows (the slot `run`, `do_sort = false`).
+- **Memory.** The kernel keeps the input batches (`qdb_kernel_keep`) and compacts only the
+  row ids. Right after it fills its output it gives the batches back
+  (`qdb_kernel_release`), because the output owns its data.
+- **Browser runtime.** The window runs like any other kernel stage.
+- **Entries.** `CompileWindow` throws when a partial window would also get the range
+  entries.
 - **Measurements (Mac M5 Pro, 18 cores, master 2681c42a vs f47e5ad2; full A/B in the
   [PR comment](https://github.com/QumirLabs/qumirdb/pull/902#issuecomment-7557253850)).**
   q67 SF100: partial window 65.2 (+ 0.5 filter) -> 7.65 core-s, output 48.8M -> 19.8K rows,
