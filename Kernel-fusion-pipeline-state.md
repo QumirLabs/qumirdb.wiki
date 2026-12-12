@@ -1,4 +1,4 @@
-Draft design, not implemented. What the state of a fused kernel looks like on the stage kernel ABI of #298 ([[Kernel ABI migrating an operator|Kernel-ABI-migrating-an-operator]]).
+Draft design, not implemented. Estimate: [[Pipeline fusion estimate|Pipeline-fusion-estimate]] (not worth it as a general redesign now). What the state of a fused kernel looks like on the stage kernel ABI of #298 ([[Kernel ABI migrating an operator|Kernel-ABI-migrating-an-operator]]).
 
 Fusion here means data-centric code generation (T. Neumann, "Efficiently Compiling Efficient Query Plans for Modern Hardware", PVLDB 4(9), 2011, doi:10.14778/2002938.2002940). One kernel runs one pipeline, from its source to its pipeline breaker, without materializing a `TRowSet` between the operators inside it.
 
