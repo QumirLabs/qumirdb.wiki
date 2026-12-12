@@ -47,7 +47,7 @@ Dates are commit dates. The commits of the first days have no message body; the 
 |---|---|---|
 | Merge | two cursors, strict "batch before state" test, state wins ties, stops at `limit` | the same in `qdb_top_sort_merge_picks` |
 | Picks | `pick_src` (u8) and `pick_idx` (u32) | the same arrays |
-| Keys | one key column, passed as an array of `Key`; the batch is read through `temp_indices` | any number of key columns; the compare reads the key columns of the state and the batch row sets by row; the batch is a list of packed row ids (`batch << 32 | row`, the low 32 bits are the row) |
+| Keys | one key column, passed as an array of `Key`; the batch is read through `temp_indices` | any number of key columns; the compare reads the key columns of the state and the batch row sets by row; the batch is a list of packed row ids (`batch << 32 \| row`, the low 32 bits are the row) |
 | Types | any `Key` with `<` and `>` (a template) | the types of the query keys, in code generated for the query |
 | Direction, NULLS | `desc` flag only; no NULLs | `Desc` and `NullsFirst` per key, nullable keys |
 | Floats | plain `<` | NaN and `-0` order of #755 |
