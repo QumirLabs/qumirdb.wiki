@@ -43,3 +43,5 @@ The work buffer holds, in this order, the first key array, the second key array 
 ## Measurements
 
 The speed and memory tables, 20M rows on a Mac, are in PR #755 (float keys) and PR #763 (integer keys, skipped passes, u32 keys).
+
+The first top-N merge kernel, `top_sort.oz`, and how the top-N developed from it, are in [Top-sort history](Top-sort-history).
