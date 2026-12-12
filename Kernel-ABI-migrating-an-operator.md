@@ -9,7 +9,7 @@ Operators move to the stage kernel ABI of #298 one kind at a time. The filter is
 - There is no destroy entry: `qdb_alloc` memory is the query heap, freed with the query (cancel and early teardown included).
 - Sizes come from `builtin::sizeof`, never literals.
 - Driver services (PR #983):
-  - **Ports.** `qdb_kernel_need_input p` reads port p. The first call is made without input, so the kernel names its first port. The drivers wake every producer; `execute` still reads only the port it asked for.
+  - **Ports.** `qdb_kernel_need_input p` reads port p. The first call is made without input, so the kernel names its first port. `execute` reads only the port it asked for. A task that needs data wakes the producer of every lane that it has emptied (PR #1010), so an input that the kernel does not read yet fills its lane and stops there.
     - `qdb_kernel_prefer_input p` (PR #1006) asks for port p too, but the driver passes a batch of another open port while p is empty. A kernel that can take either side must use it. With `need_input` there, tasks behind one shuffle can wait for different sides while the full queues of the other sides block the shuffle, and the query hangs (#1003).
     - `need_input` is right when the kernel can do nothing with the other side, for example once the build side is chosen. Show in the PR that no cycle of waits can arise.
   - **Retained inputs.** `qdb_kernel_keep(input) -> kept` holds a borrowed batch without copying. Then either `qdb_kernel_release(kept)` gives it back now, or `qdb_kernel_forget(kept)` follows `qdb_rowset_take out kept` once an output owns it. Give inputs up as early as correctness allows; the driver frees what is left only on cancel, error or early teardown.

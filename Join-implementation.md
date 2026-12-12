@@ -13,8 +13,16 @@ they are not a public table of independently bound function pointers.
 [gen.cpp](https://github.com/resetius/qumirdb/blob/f5e786f35ed95cdaa452eeaf31da5bca18071771/qdb/kernel/gen.cpp) and
 [join_gen.cpp](https://github.com/resetius/qumirdb/blob/f5e786f35ed95cdaa452eeaf31da5bca18071771/qdb/kernel/join_gen.cpp) provide key/residual/materialization
 code; generic kernels are under [qdb/kernel/join](https://github.com/resetius/qumirdb/blob/f5e786f35ed95cdaa452eeaf31da5bca18071771/qdb/kernel/join).
-`TInnerJoinProcessor` and `TCrossJoinProcessor` live in
-[join_exec.cpp](https://github.com/resetius/qumirdb/blob/f5e786f35ed95cdaa452eeaf31da5bca18071771/qdb/exec/join_exec.cpp).
+Every join is a stage on the kernel ABI of
+[#298](https://github.com/QumirLabs/qumirdb/issues/298): the state and the loop that
+used to be C++ processors (`TInnerJoinProcessor`, `TCrossJoinProcessor`,
+`TRowJoinProcessor`) are kernels, and one C++ task, `TKernelTask`, drives them all.
+
+| Join | Kernel | Moved in |
+|---|---|---|
+| equi-join on the row table (default) | [state/row_join.oz](https://github.com/QumirLabs/qumirdb/blob/master/qdb/kernel/state/row_join.oz) | [#1010](https://github.com/QumirLabs/qumirdb/pull/1010) |
+| equi-join on the symmetric table, browser included | [state/join.oz](https://github.com/QumirLabs/qumirdb/blob/master/qdb/kernel/state/join.oz) | [#993](https://github.com/QumirLabs/qumirdb/pull/993) |
+| nested loop, no equi-keys | [state/cross_join.oz](https://github.com/QumirLabs/qumirdb/blob/master/qdb/kernel/state/cross_join.oz) | [#1008](https://github.com/QumirLabs/qumirdb/pull/1008) |
 
 ## Row references and pair buffers
 
@@ -60,9 +68,9 @@ master `5c5a48e8`) expand each join. Terms:
   against it (`Symmetric` until then).
 - *Row table* (`[join] table = row`, the default): the arena of build rows behind a
   salted pointer table ([join_rows.oz](https://github.com/QumirLabs/qumirdb/blob/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe/qdb/kernel/join/join_rows.oz)),
-  `TRowJoinProcessor`; it has no adaptive mode, so it needs a fixed build side; it checks
+  driven by `state/row_join.oz`; it has no adaptive mode, so it needs a fixed build side; it checks
   a residual on either build side. *Symmetric table* (`[join] table = symmetric`): the Robin Hood table with per-key
-  row-id buckets, `TInnerJoinProcessor`; it serves every mode.
+  row-id buckets, driven by `state/join.oz`; it serves every mode.
 - `L`, `R`: the optimizer's row estimates (`Stats_->RowCount`) of the left and right
   input. *Smaller*: fewer estimated rows. `JoinAsymmetryRatio = 10`
   ([join_exec.h](https://github.com/QumirLabs/qumirdb/blob/5c5a48e8e53e07871ef17c9bff2d92a6048cfefe/qdb/exec/join_exec.h)):
@@ -86,11 +94,11 @@ Notes:
 
 - `plan_export` forces `symmetric`: the browser runtime drives only the symmetric
   protocol ([#297](https://github.com/QumirLabs/qumirdb/issues/297)).
-- With `symmetric`, a null-supplying build side of an outer join (LEFT building right,
-  RIGHT building left) is demoted to symmetric mode by `StreamableBuildSide`
-  (`join_exec.cpp`); only the row table runs it.
+- With `symmetric`, an outer, SEMI or ANTI join with a residual builds its preserved
+  side (`ChooseJoinBuildSide`, planner_helpers.cpp): only the marks of those rows know
+  that the residual rejected every key match.
 - Both inputs on one lane, one join partition and no runtime filter: one
-  `TBinaryBlockingTask` without hash shuffle; otherwise both inputs are
+  `TKernelTask` without hash shuffle; otherwise both inputs are
   hash-shuffled to `JoinPartitions` lanes (see
   [Scan parallelism](Scan-parallelism-details#scan-lanes-and-join-partitions)).
 - `--verbose` prints `join [hash build left|right, JIT stream probe]` or
@@ -100,7 +108,7 @@ Notes:
 
 ### Joins without equi-keys: placement
 
-`LowerCrossJoin` runs a nested loop (`TCrossJoinProcessor`) on a *streamed* input
+`LowerCrossJoin` runs a nested loop (`state/cross_join.oz`) on a *streamed* input
 and a *broadcast* input. The broadcast input is gathered to one lane, buffered
 whole and replicated to every lane of the streamed input; each streamed lane joins
 its rows with all of it. Terms:
@@ -421,11 +429,12 @@ plus the row itself.
 
 ### Build and probe
 
-`jr_dispatch` runs the operations of `ERowJoinKernelOp`
-([compiler.h](https://github.com/resetius/qumirdb/blob/779432a23f6d5ee2518c5f0ee85677851a628fb5/qdb/kernel/compiler.h)):
+The stage calls the query's functions through slots (`qdb_row_join_create`):
 `Init`, `Append` (`jr_append_batch`: copy the selected build rows into the
-arena), `Build` (`jr_build_rows`: size the table and link every row),
-`Probe` (`jr_probe_batch`) and `Destroy`.
+arena), `Build` (`jr_build_rows`: size the table and link every row), `Probe`
+(`jr_probe_batch`), `Materialize` and `Measure` (the bytes of a held probe batch).
+`AppendNullKeys` and `EmitByMark` are there only for a SEMI or ANTI join that
+builds its left side. No slot frees memory: it belongs to the query's heap.
 
 `jr_probe_batch` runs three passes over a probe batch:
 
@@ -441,13 +450,14 @@ Pairs are `(probe row id, build row pointer)`. `jr_materialize` gathers the
 probe side's columns from the live probe batch with the same `jt_materialize_*`
 workers as the symmetric join, and the build side's columns from the rows.
 
-### Processor
+### Stage
 
-`TRowJoinProcessor`
-([row_join_exec.cpp](https://github.com/resetius/qumirdb/blob/779432a23f6d5ee2518c5f0ee85677851a628fb5/qdb/exec/row_join_exec.cpp))
-pulls the build side to EOF, builds the table, then streams the probe side;
-`RequiredInputSide` reports the build side until the table exists. Output
-batches hold up to 16384 rows. `ObserveBuildTable` reports the distinct build
+[state/row_join.oz](https://github.com/QumirLabs/qumirdb/blob/master/qdb/kernel/state/row_join.oz)
+reads the build side to its end, builds the table, then streams the probe side.
+Until the table exists it prefers the build input, but while that has no batch it
+takes probe batches and holds them, up to `row_probe_hold_bytes`; with the budget
+spent it asks for the build input only. Output batches hold up to 16384 rows. The
+stage reports the distinct build
 keys (as `groups`), the capacity and the bytes of the table to
 [operator instrumentation](Operator-instrumentation); the table never grows,
 so rehash counters stay zero. The browser export still uses the symmetric
