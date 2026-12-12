@@ -75,13 +75,17 @@ placeholder; *strict* means it throws.
 - `DeferRowError()` (`qdb/kernel/execution_context.h`) is what a failing runtime
   function calls; it reads the pinned `TExecutionContext`. Without a pinned
   context (raw kernel callers in unit tests) errors stay strict.
-- `TRowErrorDeferral` sets `DeferRowErrors` for its scope and reports whether a
-  row failed; `MakeProjectProcess` opens it around the first kernel call.
-- The second, strict pass passes the batch's selection as the project kernel's
-  `__input_selection__`; null evaluates every row, so a batch without a selection
+- `BeginRowErrorDeferral()` sets `DeferRowErrors` and returns the saved flags;
+  `EndRowErrorDeferral(saved)` restores them and reports whether a row failed. The
+  project stage (`qdb_project_execute` in `qdb/kernel/state/project.oz`) calls them
+  through the `qdb_row_errors_begin` / `qdb_row_errors_end` externs around the first
+  entry call.
+- The second, strict pass passes the batch's selection as the project entry's
+  selection argument; null evaluates every row, so a batch without a selection
   re-runs whole and raises the first failing row.
-- The browser runtime mirrors this in `runProject`: `holder.deferRowErrors`,
-  `holder.rowErrorDeferred` and `deferRowError()` in `createQdbEnv`.
+- The browser runtime mirrors this in the `qdb_row_errors_begin` / `qdb_row_errors_end`
+  imports of `createQdbEnv`: `holder.deferRowErrors`, `holder.rowErrorDeferred` and
+  `deferRowError()`.
 - A new fallible runtime function follows the same pattern in C++ and JS:
   `if (!DeferRowError()) { throw ...; } return <any value>;`. Its oz callers
   must stay finite and defined when it returns: `qdb_decimal_from_f32` looped
