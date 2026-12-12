@@ -31,15 +31,17 @@ on the shared [row_table.oz](https://github.com/QumirLabs/qumirdb/blob/5a4da2b5/
 Its design, bound and settings are in
 [Adaptive aggregate hash table](Adaptive-aggregate-hash-table).
 
-`TAggregateProcessor(kernels, plan)` in [aggregate_exec.cpp](https://github.com/resetius/qumirdb/blob/f5e786f35ed95cdaa452eeaf31da5bca18071771/qdb/exec/aggregate_exec.cpp)
-defers initialization, feeds selected batches, and invokes output finalization.
-Kernel-owned output uses `DestroyKernelOwnedRowSet`. It must not retain pointers
-into the destroyed table arena.
+Since #991 every aggregate stage is a kernel on the stage ABI of #298. Its state and its loop are in
+[state/aggregate.oz](https://github.com/QumirLabs/qumirdb/blob/master/qdb/kernel/state/aggregate.oz),
+and `TKernelTask` runs it natively, `KernelTask` in the browser. The kernel creates
+the table at its first call with input (or at the end of an empty one), adds each batch through `aggregate_dispatch` and
+writes the output through `aggregate_finalize`. An output batch owns its memory
+through an owner record and must not point into the table arena, which is freed.
 
 ## Table layout
 
 The external `HashTable` is 304 bytes (256 on wasm32). It is defined in
-[qumirdb.cpp](https://github.com/resetius/qumirdb/blob/f5e786f35ed95cdaa452eeaf31da5bca18071771/qdb/modules/qumirdb.cpp) and mirrored by the processor.
+[qumirdb.cpp](https://github.com/resetius/qumirdb/blob/f5e786f35ed95cdaa452eeaf31da5bca18071771/qdb/modules/qumirdb.cpp).
 
 | Field | Storage |
 |---|---|
@@ -145,7 +147,7 @@ PR #387 (open) adds a run-time partial decision for keys without statistics
 The rule and its sources (Agarwal et al., VLDB 1996; Gray et al., DMKD 1997) are in
 the "Grouping sets" section that the PR adds to
 [docs/arch/aggregation.md](https://github.com/QumirLabs/qumirdb/blob/master/docs/arch/aggregation.md#grouping-sets).
-`TGroupingSetsAggregateProcessor` serves both the partial aggregate of the
+The grouping-sets kernel of `state/aggregate.oz` serves both the partial aggregate of the
 parallel cascade and the single-lane aggregate. Terms: the sets are ordered by
 key count, finest first (stable, so equal counts keep their SQL order); a set's
 *parent* is the earlier set with the fewest keys that contains all of its keys;
