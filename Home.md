@@ -24,6 +24,7 @@ Detailed formats, settings, source references, and operational recipes live here
 - [Join implementation](Join-implementation)
 - [Sort implementation](Sort-implementation) — the radix sort of row ids: which sort each key type takes and its work slots, key arrays, skipped passes, NULL placement, and the float order of the comparators.
 - [Top-sort prototype kernel (history)](Top-sort-history) — `top_sort.oz`: the code, how it appeared, and how the top-N grew from it.
+- [Radix sort kernels (history)](Radix-sort-history) — the deleted radix sort wrappers and `sort_strings.oz`: how the key, the counting pass and the string prefix work, the code, and how the sort grew into today's row-id sort.
 - [QumirDB hash join speedup](Local-join-speedup) — the salted pointer join table: before and after, the Q18 and q74 investigations, hash bits and JIT inlining.
 - [An adaptive hash table for GROUP BY](Adaptive-aggregate-hash-table) — the row layout for large aggregates, chosen from estimates and at rehash: the problem, the measurements, the algorithm and the results.
 - [Kernel compilation details](Kernel-compilation-details)
