@@ -27,6 +27,10 @@ strings `i32` offsets plus bytes. One row group becomes one batch.
 - ZSTD is linked as C code (a reference decompressor built for wasm), not written in oz.
 - Chrome only for now. Other browsers keep the hyparquet path.
 - The native build keeps Arrow. The oz reader is built natively only to test it against Arrow.
+- ZSTD comes before SNAPPY: every site dataset is ZSTD.
+- The reader is a static wasm module (wasm32 and wasm64) built once and instantiated per query in the
+  query's shared memory; see Design.
+- CI runs for pull requests into `browser-parquet-oz` (#1032).
 
 ## Probe (2026-12-14, Chrome 153)
 
@@ -83,14 +87,14 @@ DOUBLE and BYTE_ARRAY, so the oz path serves no site dataset until ZSTD and dict
 5. Fallback per column chunk: an unsupported codec, encoding or type is decoded by hyparquet as
    today, so no step loses a feature.
 
-Open: how the oz module reaches the browser.
-
-- **A static module**, built once for wasm32 and wasm64 and cached by the browser. It needs its
-  own reserved region for static data and stack in `layout.sharedMemory`.
-- **Inside the per-query kernel module** compiled by the server. No layout change, but every
-  query module grows and compiles longer.
-
-Step 1 checks how hard the layout reserve is.
+Module delivery (owner, 2026-12-14): a static wasm module built once for wasm32 and wasm64, cached
+by the browser and instantiated per query with the query's `env.memory` and the kernels' `env`
+(`createQdbEnv`, `qdb_alloc`; the ZSTD context comes from `qdb_alloc`). The kernel module is
+linked stack-first: stack [0, 256 KiB), data from 1 MiB; the gap [256 KiB, 1 MiB) is unused. The
+reader is linked into the gap (`--no-stack-first --global-base=262144 -z stack-size=65536`) and
+the build checks that its `__heap_base` is at most 1 MiB. The rejected option, compiling the
+reader into every per-query kernel module, makes each module and explain response 3-5 times
+larger and V8 compiles the reader again for every query.
 
 ## Steps
 
@@ -102,8 +106,8 @@ One PR per step.
 | 1 | Byte source: a read-only sync handle per file in the worker, column chunks read into the arena, feature detection with fallback to the current path; check the module delivery options | read test, read-phase time |
 | 2 | oz core: page headers (data page v1), UNCOMPRESSED, PLAIN for INT32/INT64/FLOAT/DOUBLE and DATE/DECIMAL over integers, definition levels for flat OPTIONAL columns | differential test against Arrow in the native qdb build (the same `.oz`), TPC-H and generated files |
 | 3 | Dictionaries (PLAIN_DICTIONARY, RLE_DICTIONARY) for numbers and BYTE_ARRAY; PLAIN BYTE_ARRAY to offsets and bytes; BOOLEAN; FIXED_LEN_BYTE_ARRAY DECIMAL to `i64` | as step 2, plus NULLs and empty strings |
-| 4 | SNAPPY in oz | differential test, native fuzz target |
-| 5 | ZSTD as C code behind the same contract; GZIP and LZ4_RAW when needed | as step 4 |
+| 4 | ZSTD as C code behind the same contract: from here the oz path reads the site datasets | differential test, native fuzz target |
+| 5 | SNAPPY in oz; GZIP and LZ4_RAW when needed | as step 4 |
 | 6 | Data page v2, DELTA_BINARY_PACKED, DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY, BYTE_STREAM_SPLIT | as step 4 |
 | 7 | Parquet dictionaries straight into dictionary columns ([Dictionary strings](Dictionary-strings)) once the runtime enables them | measurement |
 | 8 | Drop hyparquet page decoding; hyparquet reads only the footer | A/B |
