@@ -2,7 +2,7 @@
 
 Plan for reading Parquet column data in the browser with oz code instead of hyparquet, written
 against master [`47f8f50d`](https://github.com/QumirLabs/qumirdb/commit/47f8f50d7ec2ef5ac083dd35a49d43b7bd322620).
-Status: plan, nothing implemented. The step PRs target the feature branch
+Status: steps 0 and 1 done (#1029, #1032). The step PRs target the feature branch
 [`browser-parquet-oz`](https://github.com/QumirLabs/qumirdb/tree/browser-parquet-oz), not master (owner, 2026-12-14).
 
 ## Now
@@ -74,14 +74,17 @@ DOUBLE and BYTE_ARRAY, so the oz path serves no site dataset until ZSTD and dict
 1. The worker keeps one read-only sync handle per file. For each column chunk of a row group it
    takes from the footer the offset, `total_compressed_size`, codec, physical type, `type_length`,
    nullability and value count. It allocates the chunk buffer in the arena and reads the bytes into it.
-2. JS and oz share a plain-data descriptor `PqChunk` in the arena:
-   - in: chunk pointer and length, physical type and width, codec, `max_def_level` (0 or 1), row count;
-   - out: data, mask and string offset pointers, and an error code.
-3. The oz code (`qdb/kernel/parquet/*.oz`, listed in CMake explicitly):
-   - parses page headers (a subset of the Thrift compact protocol; the footer is not touched);
-   - decompresses each page into arena scratch;
-   - expands definition levels (RLE/bit-packed hybrid) into the validity mask;
-   - decodes the values into the output buffers.
+2. The decoder is `qdb/kernel/parquet/decode.oz` from the owner's branch
+   [`parquet-oz-decoder`](https://github.com/QumirLabs/qumirdb/tree/parquet-oz-decoder)
+   (2026-10-24; owner's decision of 2026-12-14 to build on it). The host gives it the bytes of one
+   column chunk and a description of how the values map to a column; its entry points are
+   `pq_begin_chunk`, `pq_decode` (the next `rows` values into an output column) and `pq_release`.
+   It parses the page headers (data page v1 and v2), loads dictionary pages, decodes definition
+   levels and the RLE/bit-packed hybrid, and decodes PLAIN and dictionary values of INT32, INT64,
+   DOUBLE, BOOLEAN and UTF-8 BYTE_ARRAY. Its one host primitive is `qdb_parquet_decompress`; in the
+   browser module it is ZSTD in C. Design notes: `docs/arch/parquet_decoding.md` on that branch.
+3. The native build keeps Arrow: the branch's `TParquetKernelScan` is not ported. Natively the
+   decoder runs only in a test that compares it with Arrow.
 4. The input is untrusted (users upload files). Every read is checked against the chunk length and
    every write against the output capacity; a malformed file gives an error code.
 5. Fallback per column chunk: an unsupported codec, encoding or type is decoded by hyparquet as
@@ -104,13 +107,12 @@ One PR per step.
 |---|---|---|
 | 0 | Survey the codecs, encodings and page versions in the browser sample datasets and in files from common writers (pyarrow and DuckDB default to SNAPPY with dictionaries, Polars to ZSTD) | table on this page |
 | 1 | Byte source: a read-only sync handle per file in the worker, column chunks read into the arena, feature detection with fallback to the current path; check the module delivery options | read test, read-phase time |
-| 2 | oz core: page headers (data page v1), UNCOMPRESSED, PLAIN for INT32/INT64/FLOAT/DOUBLE and DATE/DECIMAL over integers, definition levels for flat OPTIONAL columns | differential test against Arrow in the native qdb build (the same `.oz`), TPC-H and generated files |
-| 3 | Dictionaries (PLAIN_DICTIONARY, RLE_DICTIONARY) for numbers and BYTE_ARRAY; PLAIN BYTE_ARRAY to offsets and bytes; BOOLEAN; FIXED_LEN_BYTE_ARRAY DECIMAL to `i64` | as step 2, plus NULLs and empty strings |
-| 4 | ZSTD as C code behind the same contract: from here the oz path reads the site datasets | differential test, native fuzz target |
-| 5 | SNAPPY in oz; GZIP and LZ4_RAW when needed | as step 4 |
-| 6 | Data page v2, DELTA_BINARY_PACKED, DELTA_LENGTH_BYTE_ARRAY, DELTA_BYTE_ARRAY, BYTE_STREAM_SPLIT | as step 4 |
-| 7 | Parquet dictionaries straight into dictionary columns ([Dictionary strings](Dictionary-strings)) once the runtime enables them | measurement |
-| 8 | Drop hyparquet page decoding; hyparquet reads only the footer | A/B |
+| 2 | Port `decode.oz` to the current master (kernel ABI after #298, current qumir); a native test reads column chunks with `pread`, decodes them and compares with Arrow | TPC-H and TPC-DS SF1, the step 0 writer files, NULLs and empty strings |
+| 3 | Static wasm module: `decode.oz` and ZSTD in C for wasm32 and wasm64, linked into [256 KiB, 1 MiB); the worker reads column chunks zero-copy into the arena, calls `pq_decode` into the `WasmSourceBatchBuilder` layout, and falls back to hyparquet per chunk. From here the oz path reads the site datasets | site queries match the hyparquet path; Chrome A/B of the read phase |
+| 4 | SNAPPY behind `qdb_parquet_decompress` | as step 2, with the pyarrow and DuckDB files |
+| 5 | FIXED_LEN_BYTE_ARRAY DECIMAL to `i64`; DELTA_* and BYTE_STREAM_SPLIT only if a real file needs them | as step 2 |
+| 6 | Parquet dictionaries straight into dictionary columns ([Dictionary strings](Dictionary-strings)) once the runtime enables them | measurement |
+| 7 | Drop hyparquet page decoding; hyparquet reads only the footer | A/B |
 
 Measurement: TPC-H SF1 in Chrome, read-phase time and peak memory, current path against the new
 one, ABBA order with an A/A control.
