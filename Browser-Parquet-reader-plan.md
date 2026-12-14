@@ -2,7 +2,7 @@
 
 Plan for reading Parquet column data in the browser with oz code instead of hyparquet, written
 against master [`47f8f50d`](https://github.com/QumirLabs/qumirdb/commit/47f8f50d7ec2ef5ac083dd35a49d43b7bd322620).
-Status: steps 0 and 1 done (#1029, #1032). The step PRs target the feature branch
+Status: steps 0 and 1 done (#1029, #1032, #1033); step 2 in review (#1035). The step PRs target the feature branch
 [`browser-parquet-oz`](https://github.com/QumirLabs/qumirdb/tree/browser-parquet-oz), not master (owner, 2026-12-14).
 
 ## Now
@@ -98,6 +98,36 @@ reader is linked into the gap (`--no-stack-first --global-base=262144 -z stack-s
 the build checks that its `__heap_base` is at most 1 MiB. The rejected option, compiling the
 reader into every per-query kernel module, makes each module and explain response 3-5 times
 larger and V8 compiles the reader again for every query.
+
+## Step 2: oz decoder (#1035, in review)
+
+- **Decoder:** `qdb/kernel/parquet/decode.oz`. The native engine does not use it (Arrow stays);
+  natively only `test_parquet_decode` compiles it.
+- **Host contract:** fill `PqColumn.Chunk`/`ChunkSize` with the chunk bytes from the first page
+  header to the end of the chunk, plus 64 readable padding bytes. Set `Codec` (parquet.thrift
+  CompressionCodec), `Codecs` (an opaque context passed to the primitive), `Type` (physical type)
+  and `MaxDef`. Call `pq_begin_chunk` once per chunk, `pq_decode(col, out, rows)` per batch and
+  `pq_release` at the end.
+- **Output (`PqOutput`):** `Data` holds Width bytes per row, a bitmap for BOOLEAN, or string bytes
+  in `qdb_alloc` storage that the decoder replaces when it outgrows `DataCap`; `DataSize` is the
+  bytes used. `Offsets` has rows+1 int32 slots. `Mask` is a validity bitmap (1 = valid, LSB first),
+  written only when `MaxDef` > 0. Also `NullCount` and `Row`. A null row gets 0 or an empty string.
+- **Imports:** `qdb_alloc`, `qdb_free`,
+  `qdb_parquet_decompress(codecs, codec, src, src_size, dst, dst_size) -> produced | -1`.
+- **Supported:** BOOLEAN, INT32, INT64, FLOAT, DOUBLE, BYTE_ARRAY; flat columns; data page v1 and
+  v2; PLAIN, PLAIN_DICTIONARY, RLE_DICTIONARY, RLE booleans.
+- **Unsupported (−2):** INT96, FIXED_LEN_BYTE_ARRAY, DELTA_*, BYTE_STREAM_SPLIT, repetition levels.
+- **Error codes:** −1 corrupt, −2 unsupported, −3 decompression failed, −4 dictionary index out of
+  range, −5 chunk ended early, −6 allocation failed, −7 strings exceed int32 offsets.
+- **Differences from the `parquet-oz-decoder` branch:** no `noinline` (current Qumir has no such
+  attribute); `qdb_parquet_decompress` is declared in `decode.oz`; the host passes the physical
+  type; header fields bounded to i32; an empty string dictionary (an all-NULL column) no longer
+  fails; string storage grows per 1024 indices instead of rows × longest value; dictionary values
+  are loaded unaligned.
+- **Differential check:**
+  `QDB_PARQUET_DECODE_FILES=<files|dirs, ':'-separated> test_parquet_decode --gtest_filter='ParquetDecodeFiles.*'`.
+  On 2026-12-14: TPC-H SF1, TPC-DS SF1 and the step 0 writer files, 36 files, 32.2M rows,
+  384.8M values, no mismatch; FIXED_LEN_BYTE_ARRAY columns return −2.
 
 ## Steps
 
