@@ -2,7 +2,7 @@
 
 Plan for reading Parquet column data in the browser with oz code instead of hyparquet, written
 against master [`47f8f50d`](https://github.com/QumirLabs/qumirdb/commit/47f8f50d7ec2ef5ac083dd35a49d43b7bd322620).
-Status: steps 0 and 1 done (#1029, #1032, #1033); step 2 in review (#1035). The step PRs target the feature branch
+Status: steps 0–2 done (#1029, #1032, #1033, #1035, #1036); step 3 in review (#1038). The step PRs target the feature branch
 [`browser-parquet-oz`](https://github.com/QumirLabs/qumirdb/tree/browser-parquet-oz), not master (owner, 2026-12-14).
 
 ## Now
@@ -99,7 +99,7 @@ the build checks that its `__heap_base` is at most 1 MiB. The rejected option, c
 reader into every per-query kernel module, makes each module and explain response 3-5 times
 larger and V8 compiles the reader again for every query.
 
-## Step 2: oz decoder (#1035, in review)
+## Step 2: oz decoder (#1035, merged)
 
 - **Decoder:** `qdb/kernel/parquet/decode.oz`. The native engine does not use it (Arrow stays);
   natively only `test_parquet_decode` compiles it.
@@ -128,6 +128,32 @@ larger and V8 compiles the reader again for every query.
   `QDB_PARQUET_DECODE_FILES=<files|dirs, ':'-separated> test_parquet_decode --gtest_filter='ParquetDecodeFiles.*'`.
   On 2026-12-14: TPC-H SF1, TPC-DS SF1 and the step 0 writer files, 36 files, 32.2M rows,
   384.8M values, no mismatch; FIXED_LEN_BYTE_ARRAY columns return −2.
+
+## Step 3: static reader module (#1038, in review)
+
+- **Module:** `service/parquet_reader` builds `parquet_decode32.wasm` and `parquet_decode64.wasm`
+  from `decode.oz` (`qdb --parquet-decoder-object <32|64>`, the kernels' compile path) and the zstd
+  v1.6.0 decompressor (`externals/zstd`, `lib/common` + `lib/decompress`, no libc, bulk memory).
+  Linked into [256 KiB, 1 MiB): `--no-stack-first --global-base=262144 -z stack-size=65536`;
+  `--initial-memory=1048576` fails the link past 1 MiB. Imports only `env.memory`, `env.qdb_alloc`
+  and `env.qdb_free`. Sizes 90 KB (wasm32) and 96 KB (wasm64); `__heap_base` 330960 / 330992.
+- **Kernel layout guarantee:** `RunWasmLd` passes `--stack-first` (wasm-ld's default, now explicit),
+  `-z stack-size=262144` and `--global-base=1048576` (`WasmSlot0`), so kernel modules leave
+  [256 KiB, 1 MiB) unused.
+- **Delivery:** packages install the modules with the service's static files; a working copy builds
+  them into `build/bin` and `qdb_web` serves a missing `.wasm` from there (`application/wasm`).
+  CI and `deb.yml` install `clang-22`.
+- **Glue (`service/static/parquet_reader.js`):** compiled once per worker, instantiated per query on
+  the query's memory with `createQdbEnv`. Per row group and column the chunk is read with
+  `readInto` (read-only sync handle) into a reused arena buffer + 64 bytes, and decoded straight
+  into the `WasmSourceBatchBuilder` buffers. hyparquet reads the footer once and is passed it
+  (#1030 on this path).
+- **Fallback to hyparquet per chunk:** no sync handle, module not loaded, codec other than
+  UNCOMPRESSED/ZSTD, timestamps, JSON/BSON/geo, decimal scale mismatch, FIXED_LEN_BYTE_ARRAY,
+  INT96, nested columns, decoder −2. Other negative codes fail the query.
+- **Check (Chrome 153):** results identical to master on all 22 TPC-H SF1 queries (also over INT64
+  DECIMAL data and wasm32), all 103 TPC-DS SF1 queries and the step 0 writer files; no fallback on
+  the site datasets. Read-phase A/B in #1038.
 
 ## Steps
 
