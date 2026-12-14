@@ -2,7 +2,7 @@
 
 Plan for reading Parquet column data in the browser with oz code instead of hyparquet, written
 against master [`47f8f50d`](https://github.com/QumirLabs/qumirdb/commit/47f8f50d7ec2ef5ac083dd35a49d43b7bd322620).
-Status: steps 0–2 done (#1029, #1032, #1033, #1035, #1036); step 3 in review (#1038). The step PRs target the feature branch
+Status: steps 0–3 done (#1029, #1032, #1033, #1035, #1036, #1037, #1038); next: step 4 (SNAPPY). The step PRs target the feature branch
 [`browser-parquet-oz`](https://github.com/QumirLabs/qumirdb/tree/browser-parquet-oz), not master (owner, 2026-12-14).
 
 ## Now
@@ -99,7 +99,7 @@ the build checks that its `__heap_base` is at most 1 MiB. The rejected option, c
 reader into every per-query kernel module, makes each module and explain response 3-5 times
 larger and V8 compiles the reader again for every query.
 
-## Step 2: oz decoder (#1035 merged, #1037 in review)
+## Step 2: oz decoder (#1035, #1037)
 
 - **Decoder:** `qdb/kernel/parquet/decode.oz`. The native engine does not use it (Arrow stays);
   natively only `test_parquet_decode` compiles it.
@@ -145,7 +145,7 @@ larger and V8 compiles the reader again for every query.
   On 2026-12-14: TPC-H SF1, TPC-DS SF1 and the step 0 writer files, 36 files, 32.2M rows,
   384.8M values, no mismatch; FIXED_LEN_BYTE_ARRAY columns return −2.
 
-## Step 3: static reader module (#1038, in review)
+## Step 3: static reader module (#1038)
 
 - **Module:** `service/parquet_reader` builds `parquet_decode32.wasm` and `parquet_decode64.wasm`
   from `decode.oz` (`qdb --parquet-decoder-object <32|64>`, the kernels' compile path) and the zstd
@@ -164,6 +164,11 @@ larger and V8 compiles the reader again for every query.
   `readInto` (read-only sync handle) into a reused arena buffer + 64 bytes, and decoded straight
   into the `WasmSourceBatchBuilder` buffers. hyparquet reads the footer once and is passed it
   (#1030 on this path).
+- **Page limit:** the browser sets `MaxPageSize` = 128 MiB (DuckDB writes data pages up to 100 MiB);
+  a larger page fails the query as corrupt data. No limit on the decoded string bytes; no separate code
+  for a page above the limit (owner, 2026-12-14).
+- **Server:** `qdb_web` serves a missing `parquet_decode32.wasm`/`parquet_decode64.wasm` from the
+  binary dir (only these two names).
 - **Fallback to hyparquet per chunk:** no sync handle, module not loaded, codec other than
   UNCOMPRESSED/ZSTD, timestamps, JSON/BSON/geo, decimal scale mismatch, FIXED_LEN_BYTE_ARRAY,
   INT96, nested columns, decoder −2. Other negative codes fail the query.
