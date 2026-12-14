@@ -226,7 +226,7 @@ One PR per step.
 | 4 | SNAPPY behind `qdb_parquet_decompress` | as step 2, with the pyarrow and DuckDB files |
 | 5 | FIXED_LEN_BYTE_ARRAY DECIMAL to `i64`; DELTA_* and BYTE_STREAM_SPLIT only if a real file needs them | as step 2 |
 | 6 | Parquet dictionaries straight into dictionary columns ([Dictionary strings](Dictionary-strings)) once the runtime enables them | measurement |
-| 7 | Drop hyparquet page decoding; hyparquet reads only the footer | A/B |
+| 7 | The oz module decodes every column it supports; anything it cannot read (another browser without read-only sync handles, codecs GZIP/LZ4/BROTLI, INT96, timestamps, JSON/BSON/geo, nested columns) falls back to hyparquet, and the page shows a warning that disappears by itself (owner, 2026-12-14): at page start when the browser cannot use the module, at query run when chunks fell back, with the reason | A/B; warning shown once per cause |
 
 Measurement: TPC-H SF1 in Chrome, read-phase time and peak memory, current path against the new
 one, ABBA order with an A/A control.
