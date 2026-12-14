@@ -45,6 +45,26 @@ A worker read a 256 MB OPFS file into `WebAssembly.Memory({shared: true})`:
 | `file.slice().arrayBuffer()`, then copy (current) | 2.1 | 3.4 | 3.6 |
 | `FileReaderSync`, then copy | 2.1 | 3.3 | 3.7 |
 
+## Survey (step 0, 2026-12-14)
+
+Page headers of every column chunk, read with a Thrift parser of our own. The site datasets match
+`~/Projects/tpch/pq1`, `pq10` and `~/Projects/tpcds/pq1` in size; JPL was downloaded from db.qumir.dev.
+The writer files come from one synthetic table, written with default settings: 1M rows, 13 columns
+with NULLs, DATE, TIMESTAMP, DECIMAL(15,2) and DECIMAL(38,2).
+
+| Writer / dataset | Codec | Encodings by physical type | Data page | Dictionary |
+|---|---|---|---|---|
+| tpch_scale1, tpch_scale10 (site; parquet-cpp-arrow 24.0.0) | ZSTD | INT32 (incl. DATE), DOUBLE, BYTE_ARRAY: RLE_DICTIONARY, PLAIN fallback | v1 | yes, every type; all REQUIRED |
+| tpcds_scale1 (site; arrow 25.0.0) | ZSTD | same three types, same encodings | v1 | yes; 377 of 425 columns OPTIONAL |
+| JPL_asteroids (site; arrow 24.0.0) | ZSTD | INT32, DOUBLE: RLE_DICTIONARY; BYTE_ARRAY: RLE_DICTIONARY, PLAIN fallback | v1 | yes; 1 of 35 OPTIONAL |
+| pyarrow 26.0.1 default | SNAPPY | all types: RLE_DICTIONARY, PLAIN fallback; BOOLEAN PLAIN; DECIMAL as FLBA (7 for p=15, 16 for p=38) | v1 | yes, every non-bool column |
+| DuckDB 2.0.1 default (1.5.6 identical) | SNAPPY | low-NDV columns: PLAIN_DICTIONARY; others PLAIN; DECIMAL(15,2) as INT64, (38,2) as FLBA(16) | v1 | only low-NDV columns |
+| Polars 2.2.0 default | ZSTD | low-NDV columns: RLE_DICTIONARY; others PLAIN; DECIMAL(15,2) as INT64, (38,2) as FLBA(16) | v1 | only low-NDV columns |
+
+Definition levels are RLE everywhere. None of the files has data page v2, DELTA_*, BYTE_STREAM_SPLIT,
+GZIP or LZ4. Every site dataset is ZSTD with dictionaries for every type and uses only INT32,
+DOUBLE and BYTE_ARRAY, so the oz path serves no site dataset until ZSTD and dictionaries are in.
+
 ## Design
 
 1. The worker keeps one read-only sync handle per file. For each column chunk of a row group it
