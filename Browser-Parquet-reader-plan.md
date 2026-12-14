@@ -2,7 +2,7 @@
 
 Plan for reading Parquet column data in the browser with oz code instead of hyparquet, written
 against master [`47f8f50d`](https://github.com/QumirLabs/qumirdb/commit/47f8f50d7ec2ef5ac083dd35a49d43b7bd322620).
-Status: steps 0–3 done (#1029, #1032, #1033, #1035, #1036, #1037, #1038, #1041); step 4 in review (#1042). The step PRs target the feature branch
+Status: steps 0–4 done (#1029, #1032, #1033, #1035, #1036, #1037, #1038, #1041); #1042 (step 4); next: simd128 for the reader module (needs a Qumir `TargetFeatures` option), then step 5. The step PRs target the feature branch
 [`browser-parquet-oz`](https://github.com/QumirLabs/qumirdb/tree/browser-parquet-oz), not master (owner, 2026-12-14).
 
 ## Now
@@ -176,7 +176,7 @@ larger and V8 compiles the reader again for every query.
   DECIMAL data and wasm32), all 103 TPC-DS SF1 queries and the step 0 writer files; no fallback on
   the site datasets. Read-phase A/B in #1038.
 
-## Step 4: SNAPPY (#1042, in review)
+## Step 4: SNAPPY (#1042)
 
 - **Decompressor:** `qdb/kernel/parquet/snappy.oz`, raw Snappy blocks as Parquet SNAPPY pages hold
   them (not the framing format). `decode.oz` calls `pq_snappy` for codec 1;
