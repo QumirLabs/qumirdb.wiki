@@ -2,7 +2,7 @@
 
 Plan for reading Parquet column data in the browser with oz code instead of hyparquet, written
 against master [`47f8f50d`](https://github.com/QumirLabs/qumirdb/commit/47f8f50d7ec2ef5ac083dd35a49d43b7bd322620).
-Status: steps 0–5 done (#1029, #1032, #1033, #1035, #1036, #1037, #1038, #1041); #1042 (step 4), #1043 (wasm SIMD for the reader module), #1044 (step 5), #1045 (hyparquet pinned); step 7 in review (#1047); step 6 waits for dictionary strings in the runtime. The step PRs target the feature branch
+Status: steps 0–5 done (#1029, #1032, #1033, #1035, #1036, #1037, #1038, #1041); #1042 (step 4), #1043 (wasm SIMD for the reader module), #1044 (step 5), #1045 (hyparquet pinned); #1047 (step 7), #1049 (Safari); step 6 waits for dictionary strings in the runtime. db.qumir.dev runs the branch since 0.6.0-58 (2026-12-15). The step PRs target the feature branch
 [`browser-parquet-oz`](https://github.com/QumirLabs/qumirdb/tree/browser-parquet-oz), not master (owner, 2026-12-14).
 
 ## Now
@@ -241,6 +241,22 @@ larger and V8 compiles the reader again for every query.
   module) against DuckDB 2.0.1: no mismatch. Chrome 153, wasm32 and wasm64: 40 queries identical to
   the base apart from the #1039 file; no hyparquet chunks (base: 495). Read phase: TPC-H Q1 over
   decimal-flba7 1426 → 123 ms, Q6 1279 → 89 ms (A/B in #1044).
+
+## Safari (#1049)
+
+- WebKit has no access modes, so a read-only sync handle is impossible there (handles are
+  exclusive; `getFile()` and `slice()` still work while one is open). Where no read-only handle can
+  be used (no `mode`, or Chrome refuses it because the file is open for writing) the worker gives
+  the `File` a synchronous `readInto(view, at)`: one `FileReaderSync` per file reads
+  `file.slice(at, at + view.length)` and the bytes are copied into the view (2.7–4.3 GB/s; Q1 bytes
+  about 18 ms). A short read is an error, as with a sync handle; a dataset deleted during a query
+  fails the query cleanly. `FileReaderSync` exists in dedicated workers in Safari and Firefox.
+- Every dataset file now has `readInto`, so the module serves every browser: the start banner
+  remains only for a module that failed to load; the "no read-only file access" and "file is open
+  for writing" causes are gone.
+- WebKit 27.2 (Playwright) read phase against hyparquet (6 rounds, ABBA + A/A): Q1/Q6 0.355/0.278
+  of the base time with wasm64, 0.201/0.223 with wasm32. In WebKit wasm64 is about 1.9 times slower
+  than wasm32 on the same module; whole-query wasm32 vs wasm64 is being measured.
 
 ## Steps
 
