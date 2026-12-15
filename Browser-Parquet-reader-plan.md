@@ -2,7 +2,7 @@
 
 Plan for reading Parquet column data in the browser with oz code instead of hyparquet, written
 against master [`47f8f50d`](https://github.com/QumirLabs/qumirdb/commit/47f8f50d7ec2ef5ac083dd35a49d43b7bd322620).
-Status: steps 0–5 done (#1029, #1032, #1033, #1035, #1036, #1037, #1038, #1041); #1042 (step 4), #1043 (wasm SIMD for the reader module), #1044 (step 5), #1045 (hyparquet pinned); #1047 (step 7), #1049 (Safari), #1050–#1052 (copies, build option); step 6 waits for dictionary strings in the runtime. db.qumir.dev runs the branch since 0.6.0-58 (2026-12-15). The step PRs target the feature branch
+Status: steps 0–5 done (#1029, #1032, #1033, #1035, #1036, #1037, #1038, #1041); #1042 (step 4), #1043 (wasm SIMD for the reader module), #1044 (step 5), #1045 (hyparquet pinned); #1047 (step 7), #1049 (Safari), #1050–#1053 (copies, build option); step 6 waits for dictionary strings in the runtime. db.qumir.dev runs the branch since 0.6.0-58 (2026-12-15). The step PRs target the feature branch
 [`browser-parquet-oz`](https://github.com/QumirLabs/qumirdb/tree/browser-parquet-oz), not master (owner, 2026-12-14).
 
 ## Now
@@ -268,6 +268,7 @@ larger and V8 compiles the reader again for every query.
 | Initial string capacity of the decoder output: `max(rows + 16 KiB, min(uncompressed, 32 × chunk bytes, 128 MiB))`, footer values untrusted | #1050 | string-column read −8–9 % (Q13, `l_comment LIKE`); Q1 unchanged |
 | `QDB_BUILD_PARQUET_READER_WASM` (default OFF) gates the module, the zstd C build, the wasm toolchain and `test_parquet_reader_js`; CI and the packages turn it on | #1051 | plain builds need no wasm toolchain or zstd submodule; without the module the page falls back to hyparquet with the start banner |
 | Result materialization converts only rows that stay (selection, OFFSET, LIMIT; early stop across batches) | #1052 | `SELECT * … LIMIT 10` 1445 → 90 ms; filtered `LIMIT 100` 389 → 60 ms |
+| Batch builder writes every slot instead of zero-filling buffers first; BOOLEAN bitmap sized `ceil(rows / 8)` bytes (was a byte per row); tests run on 0xA5-filled memory | #1053 | read phase neutral (fresh wasm memory is already zero); 8× smaller BOOLEAN buffers |
 
 - A/B harness pitfall: `parquet_reader.js` fetches the `.wasm` relative to its own URL and `qdb_web`
   serves it only at the root, so a harness serving variants under subdirectories silently measures
