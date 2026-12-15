@@ -2,7 +2,7 @@
 
 Plan for reading Parquet column data in the browser with oz code instead of hyparquet, written
 against master [`47f8f50d`](https://github.com/QumirLabs/qumirdb/commit/47f8f50d7ec2ef5ac083dd35a49d43b7bd322620).
-Status: steps 0–5 done (#1029, #1032, #1033, #1035, #1036, #1037, #1038, #1041); #1042 (step 4), #1043 (wasm SIMD for the reader module), #1044 (step 5), #1045 (hyparquet pinned); #1047 (step 7), #1049 (Safari); step 6 waits for dictionary strings in the runtime. db.qumir.dev runs the branch since 0.6.0-58 (2026-12-15). The step PRs target the feature branch
+Status: steps 0–5 done (#1029, #1032, #1033, #1035, #1036, #1037, #1038, #1041); #1042 (step 4), #1043 (wasm SIMD for the reader module), #1044 (step 5), #1045 (hyparquet pinned); #1047 (step 7), #1049 (Safari), #1050–#1052 (copies, build option); step 6 waits for dictionary strings in the runtime. db.qumir.dev runs the branch since 0.6.0-58 (2026-12-15). The step PRs target the feature branch
 [`browser-parquet-oz`](https://github.com/QumirLabs/qumirdb/tree/browser-parquet-oz), not master (owner, 2026-12-14).
 
 ## Now
@@ -256,7 +256,22 @@ larger and V8 compiles the reader again for every query.
   for writing" causes are gone.
 - WebKit 27.2 (Playwright) read phase against hyparquet (6 rounds, ABBA + A/A): Q1/Q6 0.355/0.278
   of the base time with wasm64, 0.201/0.223 with wasm32. In WebKit wasm64 is about 1.9 times slower
-  than wasm32 on the same module; whole-query wasm32 vs wasm64 is being measured.
+  than wasm32 on the same module; whole-query TPC-H SF1 (ABBA ×2): WebKit wasm64 is 3.05× slower by geomean (13.6 s vs 70.2 s in
+  sum; joins up to 21×, e.g. Q18 1.7 s vs 35 s), only 2.5× of it in the read phase; Chrome 153 wasm64
+  is 1.08× slower. Peak arena 458 MB (Q18), no wasm32 failures. Default bits: owner decision pending.
+  wasm32 bug found on the way: #1054 (regex handle table stride; CI runs test_reg_js on wasm64 only).
+
+## Copies and build (#1050–#1052)
+
+| Change | PR | Effect (Chrome 153, SF1, module active) |
+|---|---|---|
+| Initial string capacity of the decoder output: `max(rows + 16 KiB, min(uncompressed, 32 × chunk bytes, 128 MiB))`, footer values untrusted | #1050 | string-column read −8–9 % (Q13, `l_comment LIKE`); Q1 unchanged |
+| `QDB_BUILD_PARQUET_READER_WASM` (default OFF) gates the module, the zstd C build, the wasm toolchain and `test_parquet_reader_js`; CI and the packages turn it on | #1051 | plain builds need no wasm toolchain or zstd submodule; without the module the page falls back to hyparquet with the start banner |
+| Result materialization converts only rows that stay (selection, OFFSET, LIMIT; early stop across batches) | #1052 | `SELECT * … LIMIT 10` 1445 → 90 ms; filtered `LIMIT 100` 389 → 60 ms |
+
+- A/B harness pitfall: `parquet_reader.js` fetches the `.wasm` relative to its own URL and `qdb_web`
+  serves it only at the root, so a harness serving variants under subdirectories silently measures
+  hyparquet. Check the `.wasm` answered 200.
 
 ## Steps
 
