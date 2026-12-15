@@ -2,7 +2,7 @@
 
 Plan for reading Parquet column data in the browser with oz code instead of hyparquet, written
 against master [`47f8f50d`](https://github.com/QumirLabs/qumirdb/commit/47f8f50d7ec2ef5ac083dd35a49d43b7bd322620).
-Status: steps 0–4 done (#1029, #1032, #1033, #1035, #1036, #1037, #1038, #1041); #1042 (step 4), #1043 (wasm SIMD for the reader module); next: step 5. The step PRs target the feature branch
+Status: steps 0–5 done (#1029, #1032, #1033, #1035, #1036, #1037, #1038, #1041); #1042 (step 4), #1043 (wasm SIMD for the reader module), #1044 (step 5), #1045 (hyparquet pinned); step 7 in review (#1047); step 6 waits for dictionary strings in the runtime. The step PRs target the feature branch
 [`browser-parquet-oz`](https://github.com/QumirLabs/qumirdb/tree/browser-parquet-oz), not master (owner, 2026-12-14).
 
 ## Now
@@ -122,9 +122,9 @@ larger and V8 compiles the reader again for every query.
   written only when `MaxDef` > 0. Also `NullCount` and `Row`. A null row gets 0 or an empty string.
 - **Imports:** `qdb_alloc`, `qdb_free`,
   `qdb_parquet_decompress(codecs, codec, src, src_size, dst, dst_size) -> produced | -1`.
-- **Supported:** BOOLEAN, INT32, INT64, FLOAT, DOUBLE, BYTE_ARRAY; flat columns; data page v1 and
+- **Supported:** BOOLEAN, INT32, INT64, FLOAT, DOUBLE, BYTE_ARRAY, FIXED_LEN_BYTE_ARRAY DECIMAL (step 5); flat columns; data page v1 and
   v2; PLAIN, PLAIN_DICTIONARY, RLE_DICTIONARY, RLE booleans.
-- **Unsupported (−2):** INT96, FIXED_LEN_BYTE_ARRAY, DELTA_*, BYTE_STREAM_SPLIT, repetition levels.
+- **Unsupported (−2):** INT96, other FIXED_LEN_BYTE_ARRAY, DELTA_*, BYTE_STREAM_SPLIT, repetition levels.
 - **Error codes:**
   - −1 corrupt data, including a page larger than `MaxPageSize`, a definition level above `MaxDef`
     and a second dictionary page (as parquet-cpp);
@@ -174,7 +174,7 @@ larger and V8 compiles the reader again for every query.
   is built without `-msimd128`: it makes ZSTD pages 1–2% slower in Chrome 153. Sizes with SIMD: 92 KB
   (wasm32), 98 KB (wasm64); imports and `__heap_base` unchanged.
 - **Fallback to hyparquet per chunk:** no sync handle, module not loaded, codec other than
-  UNCOMPRESSED/SNAPPY/ZSTD, timestamps, JSON/BSON/geo, decimal scale mismatch, FIXED_LEN_BYTE_ARRAY,
+  UNCOMPRESSED/SNAPPY/ZSTD, timestamps, JSON/BSON/geo, decimal scale mismatch, FIXED_LEN_BYTE_ARRAY other than DECIMAL (step 5),
   INT96, nested columns, decoder −2. Other negative codes fail the query.
 - **Check (Chrome 153):** results identical to master on all 22 TPC-H SF1 queries (also over INT64
   DECIMAL data and wasm32), all 103 TPC-DS SF1 queries and the step 0 writer files; no fallback on
@@ -213,6 +213,35 @@ larger and V8 compiles the reader again for every query.
   Chrome 153: results identical to master on 16 queries; the only hyparquet chunks are the
   FIXED_LEN_BYTE_ARRAY `c_dec15` of the pyarrow file. Read-phase A/B in #1042.
 
+## Step 5: FIXED_LEN_BYTE_ARRAY decimals (#1044)
+
+- **Native semantics** (the module follows them):
+
+| Parquet column | SQL type, storage | Values |
+|---|---|---|
+| FLBA DECIMAL(p, s), p ≤ 18 | DECIMAL(p, s), `i64` | big-endian two's complement, sign-extended; a value longer than 8 bytes keeps its low 8 bytes (`TParquetColumnScan` and the Arrow path), no error — #1048 |
+| FLBA DECIMAL(p, s), 19 ≤ p ≤ 38 | DECIMAL(p, s), `BinInt` | sign-extended to 128 bits |
+| FLBA longer than 16 bytes | — | not read by the column scan; Arrow fails |
+| p > 38 | — | "DECIMAL256 parquet columns are not supported" |
+
+- **Contract:** `PqColumn` (392 bytes) gains `TypeLength` (the footer's `type_length`) and
+  `DecimalWidth` (8 or 16, `DecimalStorageBytes`), set by the host for a FIXED_LEN_BYTE_ARRAY
+  DECIMAL; Kind 4 writes little-endian integers of `DecimalWidth` bytes. `TypeLength` outside 1–16
+  or `DecimalWidth` other than 8 and 16 gives −2; a PLAIN page needs n · `TypeLength` bytes and a
+  dictionary page count · `TypeLength`, else −1. A value shorter than 8 bytes is loaded with up to 7
+  bytes after it, inside the 64 padding bytes. Dictionary values are converted when gathered.
+- **Worker:** `parquet_reader.js` sends FIXED_LEN_BYTE_ARRAY DECIMAL chunks of `i64` and `binint`
+  columns to the module; UUID, FLOAT16, plain fixed binary, a column with only the DECIMAL logical
+  type (hyparquet reads `converted_type` only) and a scale mismatch fall back. Module 96/102 KB.
+- **#1039:** fixed for every chunk the module reads (DECIMAL(18,2) past 2^53 and DECIMAL(38,2) past
+  2^64 exact); hyparquet fallback chunks and browsers without the module keep it.
+- **Check (2026-12-14):** `--files=` against parquet-cpp and the native reader over the step 0
+  writer files, TPC-H SF1 decimal-flba7, TPC-H SF1 and TPC-DS SF1: 44 files, 40.9M rows, 506.4M
+  values, no mismatch; the reviewer's pyarrow files with every precision 1–38 (760k values per
+  module) against DuckDB 2.0.1: no mismatch. Chrome 153, wasm32 and wasm64: 40 queries identical to
+  the base apart from the #1039 file; no hyparquet chunks (base: 495). Read phase: TPC-H Q1 over
+  decimal-flba7 1426 → 123 ms, Q6 1279 → 89 ms (A/B in #1044).
+
 ## Steps
 
 One PR per step.
@@ -224,7 +253,7 @@ One PR per step.
 | 2 | Port `decode.oz` to the current master (kernel ABI after #298, current qumir); a native test reads column chunks with `pread`, decodes them and compares with Arrow | TPC-H and TPC-DS SF1, the step 0 writer files, NULLs and empty strings |
 | 3 | Static wasm module: `decode.oz` and ZSTD in C for wasm32 and wasm64, linked into [256 KiB, 1 MiB); the worker reads column chunks zero-copy into the arena, calls `pq_decode` into the `WasmSourceBatchBuilder` layout, and falls back to hyparquet per chunk. From here the oz path reads the site datasets | site queries match the hyparquet path; Chrome A/B of the read phase |
 | 4 | SNAPPY behind `qdb_parquet_decompress` | as step 2, with the pyarrow and DuckDB files |
-| 5 | FIXED_LEN_BYTE_ARRAY DECIMAL to `i64`; DELTA_* and BYTE_STREAM_SPLIT only if a real file needs them | as step 2 |
+| 5 | FIXED_LEN_BYTE_ARRAY DECIMAL to `i64` and `BinInt`; DELTA_* and BYTE_STREAM_SPLIT only if a real file needs them | as step 2 |
 | 6 | Parquet dictionaries straight into dictionary columns ([Dictionary strings](Dictionary-strings)) once the runtime enables them | measurement |
 | 7 | The oz module decodes every column it supports; anything it cannot read (another browser without read-only sync handles, codecs GZIP/LZ4/BROTLI, INT96, timestamps, JSON/BSON/geo, nested columns) falls back to hyparquet, and the page shows a warning that disappears by itself (owner, 2026-12-14): at page start when the browser cannot use the module, at query run when chunks fell back, with the reason | A/B; warning shown once per cause |
 
