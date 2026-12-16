@@ -148,7 +148,8 @@ larger and V8 compiles the reader again for every query.
 ## Step 3: static reader module (#1038)
 
 - **Module:** `service/parquet_reader` builds `parquet_decode32.wasm` and `parquet_decode64.wasm`
-  from `decode.oz` (`qdb --parquet-decoder-object <32|64>`, the kernels' compile path) and the zstd
+  from `decode.oz` (built by `qumirc --core -c -O3 --wasm32|--wasm64 --target-features +simd128
+  --module-path qdb/modules --export ...` since #1057; qumirc options from Qumir #358) and the zstd
   v1.6.0 decompressor (`externals/zstd`, `lib/common` + `lib/decompress`, no libc, bulk memory).
   Linked into [256 KiB, 1 MiB): `--no-stack-first --global-base=262144 -z stack-size=65536`;
   `--initial-memory=1048576` fails the link past 1 MiB. Imports only `env.memory`, `env.qdb_alloc`
@@ -170,7 +171,7 @@ larger and V8 compiles the reader again for every query.
 - **Server:** `qdb_web` serves a missing `parquet_decode32.wasm`/`parquet_decode64.wasm` from the
   binary dir (only these two names).
 - **SIMD (#1043):** the oz objects are compiled with `+simd128` (`TLLVMRunnerOptions::TargetFeatures`,
-  Qumir #356, set only in `CompileParquetDecoderWasm`); kernel modules keep the default features. zstd
+  Qumir #356; since #1057 `qumirc --target-features +simd128`); kernel modules keep the default features. zstd
   is built without `-msimd128`: it makes ZSTD pages 1–2% slower in Chrome 153. Sizes with SIMD: 92 KB
   (wasm32), 98 KB (wasm64); imports and `__heap_base` unchanged.
 - **Fallback to hyparquet per chunk:** no sync handle, module not loaded, codec other than
@@ -185,8 +186,8 @@ larger and V8 compiles the reader again for every query.
 - **Decompressor:** `qdb/kernel/parquet/snappy.oz`, raw Snappy blocks as Parquet SNAPPY pages hold
   them (not the framing format). `decode.oz` calls `pq_snappy` for codec 1;
   `qdb_parquet_decompress` serves only the other codecs, so the browser module needs no C for Snappy
-  and the native test runs the oz code. `ParquetDecoderProgram` takes the texts of
-  `ParquetDecoderFiles()` (`decode.oz`, `snappy.oz`) as one program.
+  and the native test runs the oz code. `decode.oz` imports `snappy` with `(use snappy)` from its own
+  directory, so qumirc and `test_parquet_decode` compile `decode.oz` alone.
 - **Format and checks:** any failed check is −3 (decompression failed). "Produced" is the bytes
   written so far, "declared" the page's `uncompressed_page_size`.
 
