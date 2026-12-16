@@ -2,8 +2,8 @@
 
 Plan for reading Parquet column data in the browser with oz code instead of hyparquet, written
 against master [`47f8f50d`](https://github.com/QumirLabs/qumirdb/commit/47f8f50d7ec2ef5ac083dd35a49d43b7bd322620).
-Status: steps 0–5 done (#1029, #1032, #1033, #1035, #1036, #1037, #1038, #1041); #1042 (step 4), #1043 (wasm SIMD for the reader module), #1044 (step 5), #1045 (hyparquet pinned); #1047 (step 7), #1049 (Safari), #1050–#1053 (copies, build option); step 6 waits for dictionary strings in the runtime. db.qumir.dev runs the branch (0.6.0-59 since 2026-12-15, with #1049–#1053 and the wasm32 regex fix #1056). The step PRs target the feature branch
-[`browser-parquet-oz`](https://github.com/QumirLabs/qumirdb/tree/browser-parquet-oz), not master (owner, 2026-12-14).
+Status: steps 0–5 done (#1029, #1032, #1033, #1035, #1036, #1037, #1038, #1041); #1042 (step 4), #1043 (wasm SIMD for the reader module), #1044 (step 5), #1045 (hyparquet pinned); #1047 (step 7), #1049 (Safari), #1050–#1053 (copies, build option); step 6 waits for dictionary strings in the runtime. db.qumir.dev runs the branch (0.6.0-59 since 2026-12-15, with #1049–#1053 and the wasm32 regex fix #1056). The step PRs targeted the feature branch `browser-parquet-oz` (owner, 2026-12-14); the branch went to master as
+#1057 ([`6f338114`](https://github.com/QumirLabs/qumirdb/commit/6f338114), 2026-12-16), and the branch is deleted.
 
 ## Now
 
@@ -30,7 +30,7 @@ strings `i32` offsets plus bytes. One row group becomes one batch.
 - ZSTD comes before SNAPPY: every site dataset is ZSTD.
 - The reader is a static wasm module (wasm32 and wasm64) built once and instantiated per query in the
   query's shared memory; see Design.
-- CI runs for pull requests into `browser-parquet-oz` (#1032).
+- CI ran for pull requests into `browser-parquet-oz` (#1032); #1057 removed that for master.
 
 ## Probe (2026-12-14, Chrome 153)
 
