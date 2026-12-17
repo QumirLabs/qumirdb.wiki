@@ -192,7 +192,7 @@ lane* = a hash shuffle that publishes a partial of filter F; *probe* = a
 | a dependency edge into a task that is not a runtime filter task | not planned | `Apply` rejects it between colors |
 
 `ProducerCount` stays the join's build-lane count in every fragment: a merged
-partial stands for all lanes it merges. The merge concatenates the exact keys
+partial stands for all lanes it merges. The merge concatenates the distinct hashes
 and, when b's last lane finishes, copies the Bloom words that b's lanes share
 (before that lane's forward, so b's own publication cannot be writing them), so
 a probe fragment publishes the same filter as one process. A lane with no build rows still publishes an empty
@@ -209,7 +209,7 @@ A probe of filter F reads no rows until F is published, so the time from the bui
 to the publication sits on the critical path of every query with a filter. Terms: *lane* = a
 build-side hash shuffle of F that adds the join-key hash of each build row to its own partial
 (`rf_build`); *probe* = a `TRuntimeFilterTask` of F, usually right above the probe scan; *cap* =
-`MaxKeys`, 16,384 distinct hashes, the most an exact filter holds; *Bloom bytes* = the size
+`MaxKeys`, 16,384 distinct hashes, the most that get a filter of their own (below); *Bloom bytes* = the size
 `ChooseRuntimeBloomBytes` fixes at lowering, 12 bits (`RuntimeBloomBitsPerRow`) per estimated build row,
 rounded up to a power of two, within [2 MiB, 64 MiB] (`MaxRuntimeBloomBytes`); *shared Bloom* = the one
 `TRuntimeFilterBloom` of that size that all lanes of F in a process fill. Before [#855](https://github.com/QumirLabs/qumirdb/pull/855) every lane kept a
@@ -226,7 +226,7 @@ What a lane's partial holds at its input end:
 | more than cap distinct, Bloom bytes 0 | an overflow flag, no Bloom | the published filter passes every key |
 
 How a lane fills the shared Bloom without atomics, which oz-lang lacks. Terms: *stripe* = one of
-`min(128, blocks)` equal ranges of 64-byte blocks; *queue* = 128 hashes per stripe in the lane, 128 KiB.
+`min(128, words)` equal ranges of the 64-bit Bloom words; *queue* = 128 hashes per stripe in the lane, 128 KiB.
 
 | Step | Who | Rule |
 |---|---|---|
@@ -241,13 +241,20 @@ fragments 14-20 ns at the capped 2 MiB, and they saturate.
 Publication (`rf_publish`), run by the producer that delivers the last partial: a build lane, or
 the `runtime-filter-source` of the last remote fragment:
 
-| Partials | Exact table | Bloom | Rule |
+| Partials | Filter of the distinct hashes | Shared Bloom | Rule |
 |---|---|---|---|
-| hashes only, at most cap distinct in total | the distinct hashes, linear probing | - | distinct hashes are counted in a swiss set of `2 x (cap + 1)` slots at most |
+| hashes only, at most cap distinct in total | a Bloom filter of one word per two keys, at least 8 words (at most 0.04% false positives, 64 KiB at the cap) | - | distinct hashes are counted in a swiss set of `2 x (cap + 1)` slots at most |
 | hashes only, more than cap distinct | - | every hash of every partial | the count stops at the first distinct hash over the cap; every hash then goes to the Bloom |
 | a lane overflowed, or Bloom words of another fragment | - | the shared Bloom (else one fragment's words) is the storage, other fragments' words are OR-ed in, then every hash is added | no count |
 | an overflow flag without a Bloom, words of another size, or another filter's shared Bloom | pass all | pass all | a contribution is missing |
-| 90% of the Bloom bits or more set | - | pass all (`BloomDisabled`) | the false-positive rate nears 50% |
+| 90% of the shared Bloom's bits or more set | - | pass all (`BloomDisabled`) | the false-positive rate nears 50% |
+
+Every published filter is a register-blocked Bloom filter (Lang, Neumann, Kemper, Boncz,
+"Performance-Optimal Filtering: Bloom Overtakes Cuckoo at High Throughput", PVLDB 12(5), 2019,
+[doi:10.14778/3303753.3303757](https://doi.org/10.14778/3303753.3303757)): a key sets six bits of one
+64-bit word, chosen by the top bits of its mixed hash, so a probe is one load and one compare per
+key with no data-dependent branch. `Publish` checks that the word count is a power of two of at
+least 8, which keeps the load of an unselected row in bounds.
 
 The merge is one pass over the hashes, in memory bounded by the cap. Before [#773](https://github.com/QumirLabs/qumirdb/pull/773) it radix-sorted all hashes (eight
 scatter passes, 24 bytes per hash) to count the distinct ones. A plan of width 128 has lanes below 2 x cap rows, so on 4 local `qdbd` x 4 TPC-H q12
