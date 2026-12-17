@@ -199,6 +199,8 @@ so the loop over all rows tests no selection per row and can vectorize. A **defe
 | Row errors | both loops | the loop runs with row errors deferred (`qdb_row_errors_begin`, `qdb_row_errors_end`). If a row failed, the masked loop runs again with strict errors, and the first selected row that fails raises its error. |
 | Error of a dropped row | project | never raised, as in PostgreSQL, which computes the select list only for the rows that `WHERE` keeps |
 | | filter | the row is not evaluated when an earlier step dropped it. One conjunct of the same predicate does not guard another ([#616](https://github.com/QumirLabs/qumirdb/issues/616)). |
+| Filter conjuncts | total (no error for any input: the `IsTotal` whitelist in `qdb/kernel/gen.cpp`) | evaluated for every row of the loop and combined with `&` / `\|` into a branch-free mask ([#1113](https://github.com/QumirLabs/qumirdb/pull/1113)) |
+| | others, and any conjunct over dictionary codes | lazy, in query order, after the mask |
 
 - Before #1085 a computed project evaluated every row of its batch, also the dropped ones
   ([#1063](https://github.com/QumirLabs/qumirdb/issues/1063)), and re-ran over the selected rows
@@ -313,9 +315,6 @@ per step.
   scan and its pipeline.
 - **Join probe into its consumer**: the probe of a hash join starts the pipeline of its consumer, so
   joined rows go to the consumer's steps and sink in the same task.
-- **Short-circuit filter** ([#1064](https://github.com/QumirLabs/qumirdb/issues/1064)): a conjunctive
-  range predicate (TPC-H q6) compiles to a scalar loop, because the short-circuit `AND` puts its loads
-  behind branches.
 
 ## References
 
