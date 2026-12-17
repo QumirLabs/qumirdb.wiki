@@ -43,3 +43,4 @@ Detailed formats, settings, source references, and operational recipes live here
 - [Rust toolchain and service setup](Rust-toolchain)
 - [Historical implementation sections](Architecture-implementation-archive)
 - [Prototype tests (history)](Prototype-tests-history) — the test-local C++ prototypes of the join and aggregate tables, window frame, scheduler and radix sort removed from `test/`, with links to the last commit that has them.
+- [Huge pages and streaming buffers (Cortex-A76)](Huge-pages-and-streaming-buffers) — why glibc THP-backed batch buffers made q6 slower on the rpi5: measured counters, L2 set aliasing of same-offset 2 MiB columns, what is still a hypothesis, rules and an A/B checklist.
