@@ -1,11 +1,13 @@
-# Dictionary strings (in development)
+# Dictionary strings
 
-Work in progress: qumirdb PR #862 (step 1) and PR #884 (step 2, stacked on #862), neither merged yet.
-Step 1 is the representation plus a scan that decodes right away, behind `[scan] dictionary_strings`
-(off by default). Step 2 decodes late: filters, projections, limits and aggregates read the codes
-(see [Late decoding](#late-decoding-step-2-pr-884-not-merged-yet)). The later steps evaluate predicates on the
-dictionary entries (#790, step 3), and add a group-by memo, decoding inside copies, and
-dictionary pruning (steps 4 to 6). The scan reader this builds on is #857 (#811 step 1).
+Steps 1 and 2 are merged: #862 (the representation plus a scan that decodes right away) and #884
+(late decoding: filters, projections, limits and aggregates read the codes, see
+[Late decoding](#late-decoding-step-2-pr-884)). Aggregate keys hash as their strings since #929.
+`[scan] dictionary_strings` is on by default since #1060; the default regtests write dictionary-encoded
+fixtures, and the nightly `test_reg_plain_fixtures` covers plain string columns. In development:
+predicates on the dictionary entries (#790, step 3) and one code space per query (step 4); decoding
+inside copies and dictionary pruning (steps 5 and 6) follow. The scan reader this builds on is #857
+(#811 step 1).
 
 Terms used below:
 - **DictString**: the lowered-plan type `(Code i32, Dict <ptr StringDictionary>)`. The SQL type stays VARCHAR, and `SqlValueType` maps DictString back to it.
@@ -66,7 +68,7 @@ The answers are the same. The q19 operator stats with the setting on:
 
 Step 2 decodes after the filter, which keeps about 0.25% of the q19 rows, so this cost goes away there.
 
-## Late decoding (step 2: PR #884, not merged yet)
+## Late decoding (step 2: PR #884)
 
 Step 2 keeps codes until the first stage that reads strings. A scan reads codes only when the stage after it takes them.
 
