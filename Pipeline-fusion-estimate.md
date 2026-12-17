@@ -78,7 +78,7 @@ This page estimates the gain of the design in [[Kernel fusion pipeline state|Ker
 
 - **"Pipeline fusion, expected"** is the hops plus alloc, 25–50% of project JIT, and 30–60% of join gather. The project and join factors come from a model, not a measurement.
 - **At SF1 that is about 25–30 ms of TPC-H exec and 0.2–0.3 s of TPC-DS exec.** A 5% JIT increase from bigger fused functions would cost more than this whole gain.
-- **SF100 is not measured.** Builds no longer fit in cache there, and vectorized probes hide misses better than tuple-at-a-time code (T. Kersten et al., "Everything You Always Wanted to Know About Compiled and Vectorized Queries But Were Afraid to Ask", PVLDB 11(13), 2018, doi:10.14778/3275366.3284966).
+- **SF100 is not measured.** Builds no longer fit in cache there, and vectorized probes hide misses better than tuple-at-a-time code (T. Kersten et al., "Everything You Always Wanted to Know About Compiled and Vectorized Queries But Were Afraid to Ask", PVLDB 11(13), 2018, doi:10.14778/3275366.3275370).
 
 ## Risks
 
