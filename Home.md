@@ -15,6 +15,7 @@ Welcome to the qumirdb wiki!
 - [TPC-H SF10 on REAL (f32)](TPC-H-SF10-REAL-f32) — exec time of `float`, `double` and `decimal` data in QumirDB and DuckDB, correctness against DuckDB, the q6 boundary.
 - [TPC-H SF10 investigation (2026-11)](TPC-H-SF10-investigation-2026-11) — working notes on the QDB vs DuckDB execution gap, per-query findings and optimizer ideas from the `optimizer-experiments` branch.
 - [Lean proofs](Lean-proofs) — what QumirLabs/qumirdb-lean proves, component by component: the theorems, the oz code or C++ model and commit each covers, the assumptions, and how the nightly dump check ties them to qumirdb.
+- [Demo Lab engine entry points](Demo-Lab-engine-entry-points) — what master offers a demo wrapper or a future SDK: SQL text and literals, SQL AST, s-expression plans and `--plan-export`, sources, native UDFs, execution limits and errors, and the SQL coverage of the demo queries (stage 0 of the Demo Lab plan).
 
 ## Implementation and operations
 
