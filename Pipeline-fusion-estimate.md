@@ -1,3 +1,5 @@
+Superseded by [[Pipeline kernel|Pipeline-kernel]] (implemented in #1085).
+
 This page estimates the gain of the design in [[Kernel fusion pipeline state|Kernel-fusion-pipeline-state]]. It is analysis only, at origin/master 6bd6ba61, made on 2026-12-12.
 
 "Pipeline fusion" here means execution-level fusion. `BuildFusedProgram` (qdb/kernel/finalize_fused.h) is compile-level fusion: it links a query's stage kernels into one module and keeps every task boundary. docs/arch/kernel-compilation-phases.md says the same.
