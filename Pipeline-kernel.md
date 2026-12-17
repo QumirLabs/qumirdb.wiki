@@ -184,9 +184,9 @@ A B B A runs:
 ## Project loops and errors of dropped rows
 
 Terms: the **masked loop** is a project entry called with the view's selection; it evaluates only
-the selected rows. The **loop over all rows** is the same entry called with a null selection. LLVM
-moves the `selection == null` test out of that loop (loop unswitching), so the loop tests no
-selection per row and can vectorize. A **deferred** row error is recorded and does not throw; a
+the selected rows. The **loop over all rows** is the same entry called with a null selection. The
+kernel generator emits the two as separate loops ([#1112](https://github.com/QumirLabs/qumirdb/pull/1112)),
+so the loop over all rows tests no selection per row and can vectorize. A **deferred** row error is recorded and does not throw; a
 **strict** one throws.
 
 | Construct | Variants | Rule |
@@ -315,9 +315,6 @@ per step.
   scan and its pipeline.
 - **Join probe into its consumer**: the probe of a hash join starts the pipeline of its consumer, so
   joined rows go to the consumer's steps and sink in the same task.
-- **Project loop unswitching** ([#1103](https://github.com/QumirLabs/qumirdb/issues/1103)): with 10
-  or more computed columns LLVM no longer moves the `selection == null` test out of the loop, so the
-  loop over all rows stays scalar and is 1.9× slower than with 9.
 - **Short-circuit filter** ([#1064](https://github.com/QumirLabs/qumirdb/issues/1064)): a conjunctive
   range predicate (TPC-H q6) compiles to a scalar loop, because the short-circuit `AND` puts its loads
   behind branches.
