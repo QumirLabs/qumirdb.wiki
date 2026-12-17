@@ -302,10 +302,8 @@ per step.
 - Fused steps get rows and bytes but no CPU time. The browser shows a pipeline as one stage.
 - `W` is fixed when the plan is lowered: by the host of the qdbd query actor, and at 2048 in the
   browser.
-- [#1088](https://github.com/QumirLabs/qumirdb/pull/1088) adds a prologue to the filter and project
-  entries that fills one byte table per dictionary entry. In a pipeline it would run once per window.
-  Whichever PR lands second moves it to once per input batch, before the window loop.
-  `perf-single-core` already does this.
+- A step with dictionary tables (#1088) fills them once per input batch, in its `Prepare`
+  function, before the window loop. A window never refills them.
 
 ## What comes next
 

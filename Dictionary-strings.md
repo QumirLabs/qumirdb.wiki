@@ -4,14 +4,16 @@ Steps 1 and 2 are merged: #862 (the representation plus a scan that decodes righ
 (late decoding: filters, projections, limits and aggregates read the codes, see
 [Late decoding](#late-decoding-step-2-pr-884)). Aggregate keys hash as their strings since #929.
 `[scan] dictionary_strings` is on by default since #1060; the default regtests write dictionary-encoded
-fixtures, and the nightly `test_reg_plain_fixtures` covers plain string columns. In development:
-predicates on the dictionary entries (#790, step 3) and one code space per query (step 4); decoding
-inside copies and dictionary pruning (steps 5 and 6) follow. The scan reader this builds on is #857
-(#811 step 1).
+fixtures, and the nightly `test_reg_plain_fixtures` covers plain string columns. Steps 3 and 4 are
+merged in #1088 (`69a9459b`): string predicates on the dictionary entries (#790) and one code space
+per query graph, see [Dictionary tables and one code space](#dictionary-tables-and-one-code-space-steps-3-and-4-pr-1088).
+Decoding inside copies and dictionary pruning (steps 5 and 6) follow. The scan reader this builds on
+is #857 (#811 step 1).
 
 Terms used below:
 - **DictString**: the lowered-plan type `(Code i32, Dict <ptr StringDictionary>)`. The SQL type stays VARCHAR, and `SqlValueType` maps DictString back to it.
-- **dictionary**: `TStringDictionary {Size, Offsets (i64), Data, Hashes, Unique}`, which `TColumn::Dictionary` points to. Size is at least 1, so code 0 of a NULL row is in bounds.
+- **dictionary**: `TStringDictionary {Size, Offsets (i64), Data, Hashes, Codes}`, which `TColumn::Dictionary` points to. Size is at least 1, so code 0 of a NULL row is in bounds. `Hashes` and `Codes` are null unless the column is interned.
+- **interned column**: a DictString column that an aggregate groups by (`TDictionaryColumn::Interned`). Its scan hashes the entries and takes their codes from the graph's `TStringCodes`.
 - **chunk**: a Parquet column chunk, which is one column of one row group.
 - **batch**: one row set of the scan.
 
@@ -23,13 +25,12 @@ Terms used below:
 | | string column read by the column scan | as codes when every chunk the source reads has a dictionary page, encoding stats with only `RLE_DICTIONARY`/`PLAIN_DICTIONARY` data pages, and `2 * dictionary < chunk` (the #233 threshold) |
 | | other columns (Arrow-read, no stats, PLAIN pages in a chunk) | dense |
 | Where it is chosen | | `LowerSource`, once per source over the union of the split row groups; `TParquetScanNode::DictionaryColumns` carries the choice |
-| Codes of a chunk | all dictionary pages | `ReadBatchWithDictionary`; the dictionary is copied once per chunk |
-| | PLAIN pages (the footer rule excludes them; a caller of `MakeSource` may still ask, as the tests do) | a batch dictionary of the values, codes 0..n-1, `Unique = false` |
+| Codes of a chunk | all dictionary pages | the chunk dictionary is copied once per chunk and shared by the batches that index it (`CopyChunkDictionary`) |
+| | PLAIN pages (the footer rule excludes them; a caller of `MakeSource` may still ask, as the tests do) | a batch dictionary of the values |
 | NULL | | code 0 |
-| A batch across row groups | Arrow-read columns beside the code column (batches of 2^18 rows; SF100 lineitem row groups have about 1M rows) | one joined dictionary, codes shifted by the part, `Unique = false` |
+| A batch across row groups | Arrow-read columns beside the code column (batches of 2^18 rows; SF100 lineitem row groups have about 1M rows) | one dictionary that joins theirs, codes shifted by the part |
 | | only column-scan columns | one batch per row group, the chunk dictionary itself |
-| `Unique` | copied chunk dictionary | entries sorted by hash; equal hashes compared by bytes |
-| `Hashes` | `TDictionaryColumn::NeedHashes` | a `qdb_string_hash_bytes` per entry, for every kind of dictionary; null otherwise. Always false in step 1 |
+| `Hashes`, `Codes` | interned column | a `qdb_string_hash_bytes` and a code per entry, for every kind of dictionary; null otherwise (see step 4 below) |
 
 ## After the scan
 
@@ -39,7 +40,7 @@ Terms used below:
 | Types | exec plan, instrumentation | DictString at the source stage (`TLoweredExecStage::DictionaryColumns`), dense after `dict-decode` |
 | Filter column narrowing (`BuildFilterColumnPlan`) | step 1 | never sees DictString: the decode comes before runtime filters and filters |
 | | step 2 (late decode) | keeps the DictString type of the narrowed columns |
-| Network | qdbd wire format | rejects `TValueLayout::Dictionary` ("dictionary column on the wire"): codes index a dictionary of their process |
+| Network | qdbd wire format | rejects `TValueLayout::Dictionary` ("dictionary column on the wire"): codes do not leave their graph, connections between graphs carry strings |
 | | partitioner | a node whose outbound rowset edge carries codes takes its consumer's color, so cuts carry dense rows |
 | Dense columns built by kernels | | leave `TColumn::Dictionary` unwritten; only DictString columns read it |
 
@@ -47,7 +48,7 @@ Terms used below:
 
 | What | Where |
 |---|---|
-| Codes, NULLs, all-NULL row group, row-group boundaries, hashes on and off, Unique, ABI size | `test_io` |
+| Codes, NULLs, all-NULL row group, row-group boundaries, hashes, ABI size | `test_io` |
 | Decode stage in the exec plan | `ExecPlanBuilder.DictionaryScanFeedsItsDecodeStage` |
 | Cuts and the wire | `DistributedScheduler.CutsOnlyDenseRowsOfDictionaryScans`, `TPartitionerTest.DictionaryCodesStayWithTheirDecoder`, `DistributedSerialization.RejectsDictionaryColumns` |
 | The SQL suite | `test_reg_dictionary_strings` (`QDB_TEST_REG_VARIANTS`): `--dictionary-fixtures --scan:dictionary_strings=true`, master goldens |
@@ -75,7 +76,7 @@ Step 2 keeps codes until the first stage that reads strings. A scan reads codes 
 Terms used below:
 - **code use** (`TCodeUse` in `plan_lowerer.cpp`): how the consumer of a stage's rows takes DictString columns.
   - `Accept`: the consumer reads codes.
-  - `Hashed`: the columns it hashes (aggregate keys).
+  - `Interned`: the columns it groups by (aggregate keys); their scans intern the entries.
   - `Dense`: the columns decoded before any row is dropped.
 - **decode stage**: a `dict-decode` exec stage. It has one project task per lane, reading a one-to-one connection.
 
@@ -83,27 +84,27 @@ Terms used below:
 |---|---|---|
 | Scan | consumer accepts codes | the column-choice rule of step 1, minus the `Dense` columns |
 | | consumer does not accept codes | dense: codes decoded at once cost more than a dense read (step 1: +8–16%) |
-| | `Hashed` column | `TDictionaryColumn::NeedHashes`, so the dictionary carries `Hashes` |
+| | `Interned` column | `TDictionaryColumn::Interned`, so the dictionary carries `Hashes` and `Codes` |
 | Filter (`WHERE`, `HAVING` on the input) | | reads codes; its input use is `Accept` with no `Dense`: rows are dropped from here on |
-| Projection | ident projection | passes the code column through; `Hashed` and `Dense` map through the rename |
+| Projection | ident projection | passes the code column through; `Interned` and `Dense` map through the rename |
 | | computed projection | reads the codes through `qdb_dict_view` |
 | | consumer does not accept codes | its pass-through columns join `Dense` |
 | `LIMIT` | one lane | reads codes, like a filter |
 | | several lanes | the gather takes strings |
 | Runtime filter (join pushdown) | probe key not in a dictionary column | rows pass as codes |
 | | probe key in a dictionary column | the key is read dense; if it is still DictString, a decode stage runs before the filter chain |
-| Aggregate | single lane, global cascade, grouped cascade, join-partition aggregate | reads codes; its keys are `Hashed` |
+| Aggregate | single lane, global cascade, grouped cascade, join-partition aggregate | reads codes; its keys are `Interned` |
 | | sum-runs cascade, repartition without a partial aggregate | strings |
 | | partial pass-through (rows the partial hands on unreduced) | its project decodes (`decodeCodes`) |
 | Aggregate key of type DictString | lookup | the code |
 | | hash | `qdb_dict_hash`: `Hashes[code]` if present, otherwise the hash of the entry. Equals `qdb_string_hash` of the string, so codes of different dictionaries and dense strings meet in one table and one partition |
-| | equality | code vs code: `qdb_dict_eq`; code vs stored string: the view against `OwnedString` |
-| | stored | `OwnedString` copied from the view. A NULL row (code 0, an arbitrary entry) copies nothing |
+| | equality | `qdb_dict_eq`: two interned codes compare as codes, otherwise the strings compare |
+| | stored | `DictKey {Data, Size, Code}`: the string copied from the view and its interned code (-1 if not interned). A NULL row (code 0, an arbitrary entry) copies nothing |
 | | output | VARCHAR (`SqlValueType`) |
 | | kernel cache | the physical key name uses `dstr`, so cached string-key kernels are not reused |
 | `MIN`, `MAX`, other string reducers | code argument | read through `qdb_dict_view` |
 | Expressions (`ExpandDictString`, before `ExpandNullable`) | code column | `qdb_dict_view(col)`; casts, UDFs, `LIKE` and comparisons with dense values read the view per row |
-| | `a = b`, `a <> b`, both code columns | `qdb_dict_eq` (negated for `<>`). Same dictionary and same code: equal. Same dictionary, different codes, `Unique`: not equal. Otherwise the views are compared |
+| | `a = b`, `a <> b`, both code columns | `qdb_dict_eq` (negated for `<>`). Both interned: the codes are compared. Otherwise the same dictionary and code: equal; else the views are compared |
 | Join (keys and payload), sort, top-sort, window, union, CTE spool, late materialization, sink | | strings: a decode stage before them |
 | Shuffle, broadcast, gather, graph cuts | | strings; the partitioner keeps every code connection inside one fragment |
 | Guard | DictString reaches a consumer that did not accept it | `scheduler lowering: dictionary codes reach a consumer that reads strings` |
@@ -164,3 +165,36 @@ The target queries:
 - Slower: q41 +9.1% (0.055 → 0.060 s, a 5 ms query over `item` whose many string predicates now read views of codes, plus a decode stage), q83 +3.6%, q12 +2.5%, q33 +2.4%.
 - 48 queries differ in text. 47 of those are equal within a relative 1e-9, i.e. the summation order of DOUBLE aggregates. q65 differs only in a tie under `ORDER BY s_store_name, i_item_desc LIMIT 100`: the 100th row is one of two items with the same store and description.
 
+## Dictionary tables and one code space (steps 3 and 4: PR #1088)
+
+Step 3 evaluates a string predicate once per dictionary entry. Step 4 gives the interned columns of a graph one code space.
+
+Terms used below:
+- **entry predicate**: a boolean expression over the entries of one DictString column and constants (`EntryPredicateColumn` in `annotate_type.cpp`). Its operations are total and NULL-strict.
+- **dictionary table**: one byte per entry of the batch dictionary, the entry predicate's value (`TDictTable`). A row reads its byte by code (`qdb_dict_test`, `qdb_dict_byte`).
+- **code space**: the `TStringCodes` of a graph, in `TNodeTaskContext`. It gives each distinct string one code.
+
+| Case | Variants | Rule |
+|---|---|---|
+| Entry predicate | `=`, `<>`, `<`, `<=`, `>`, `>=`, `BETWEEN` against constants | a table |
+| | `LIKE`, `NOT LIKE` with a constant pattern; `IN` with constants and no NULL | a table |
+| | upper, lower, `\|\|` inside such a term | evaluated per entry |
+| | `AND`, `OR`, `NOT` | a table when every operand reads the entry |
+| Not a table | `IS NULL`, `IN` with NULL, casts of the column, two columns, aggregate arguments | per row, through `qdb_dict_view` |
+| Where | filter and project expressions, also `LIKE` in a select list and `CASE` conditions | the largest entry predicate of an expression (`HoistEntryPredicate`) |
+| NULL | | `ExpandNullable` checks the column's validity around the table read |
+| When filled | pipeline step | once per input batch, before the window loop (`Prepare` in `pipeline.oz`) |
+| Cost | | at most one evaluation per entry of the batch dictionary, which the scan bounds by a chunk |
+| Code space | interned columns of all scans of a graph | equal strings get equal codes, whichever chunk or batch dictionary they come from (`TStringCodes::Intern`) |
+| | codes | live only inside a graph; connections between graphs carry strings |
+| | columns without interning | no codes; a comparison reads the strings |
+| Group key | interned | the key stores its code; equality compares codes, the hash is still `qdb_string_hash` |
+| Scan | interning | once per chunk dictionary; new strings are copied outside the lock |
+
+### Steps 3 and 4 tests
+
+| What | Where |
+|---|---|
+| Tables over several batch dictionaries, NULL, `LIKE` as a value, windows | regtest `operators/dict_predicates`, `dict_predicate_values`, `dict_predicate_windows` |
+| Interning of chunk dictionaries, concurrent scans | `IOTest.CopiedDictionaryInternsItsEntries`, `IOTest.ScansInternTheirChunksConcurrently` |
+| Interned and plain dictionaries under one group key | `test_aggregate` |
