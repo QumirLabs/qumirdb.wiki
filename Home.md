@@ -14,6 +14,7 @@ Welcome to the qumirdb wiki!
 - [Qumir VM performance on query kernels](Qumir-VM-performance) — TPC-H SF1 profile of the VM backend, measured speedups (register windows, IR passes) and the next steps.
 - [TPC-H SF10 on REAL (f32)](TPC-H-SF10-REAL-f32) — exec time of `float`, `double` and `decimal` data in QumirDB and DuckDB, correctness against DuckDB, the q6 boundary.
 - [TPC-H SF10 investigation (2026-11)](TPC-H-SF10-investigation-2026-11) — working notes on the QDB vs DuckDB execution gap, per-query findings and optimizer ideas from the `optimizer-experiments` branch.
+- [Lean proofs](Lean-proofs) — what QumirLabs/qumirdb-lean proves, component by component: the theorems, the oz code or C++ model and commit each covers, the assumptions, and how the nightly dump check ties them to qumirdb.
 
 ## Implementation and operations
 
