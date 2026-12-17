@@ -1,7 +1,7 @@
-# Pipeline kernel (in development)
+# Pipeline kernel
 
-PR [#1085](https://github.com/QumirLabs/qumirdb/pull/1085), branch `pipeline-fusion`, not merged yet.
-Source references are for its head `3d2709b7` on master `ded5ac73`. This page replaces the draft
+Merged in [#1085](https://github.com/QumirLabs/qumirdb/pull/1085) as `013e5de9`. Source references are
+for its last head `3d2709b7`, which is the merged code. This page replaces the draft
 [[Kernel fusion pipeline state|Kernel-fusion-pipeline-state]]. The analysis made before the work is
 [[Pipeline fusion estimate|Pipeline-fusion-estimate]].
 

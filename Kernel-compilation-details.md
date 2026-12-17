@@ -66,7 +66,7 @@ placeholder; *strict* means it throws.
 
 | SQL construct | Kernel and rows it evaluates | Error of a row the operator does not output |
 |---|---|---|
-| Select-list expression | computed project, every row of the batch | deferred, then raised by a strict pass over the selected rows |
+| Select-list expression | project step of a pipeline ([[Pipeline kernel|Pipeline-kernel]], #1085): every row of a window that selects at least half of its rows, else only the selected rows | deferred, then raised by a strict masked pass over the selected rows |
 | `CASE WHEN` branch, later `COALESCE` argument | evaluated only when reached | not evaluated |
 | `WHERE` predicate | filter, the rows its input selects | raised (strict); a conjunct does not guard another ([#616](https://github.com/QumirLabs/qumirdb/issues/616)) |
 | Join residual (`ON` beyond the keys) | join, candidate pairs | raised (strict) |
@@ -77,12 +77,13 @@ placeholder; *strict* means it throws.
   context (raw kernel callers in unit tests) errors stay strict.
 - `BeginRowErrorDeferral()` sets `DeferRowErrors` and returns the saved flags;
   `EndRowErrorDeferral(saved)` restores them and reports whether a row failed. The
-  project stage (`qdb_project_execute` in `qdb/kernel/state/project.oz`) calls them
-  through the `qdb_row_errors_begin` / `qdb_row_errors_end` externs around the first
-  entry call.
-- The second, strict pass passes the batch's selection as the project entry's
-  selection argument; null evaluates every row, so a batch without a selection
-  re-runs whole and raises the first failing row.
+  project step of the pipeline kernel (`qdb/kernel/state/pipeline.oz`, since #1085;
+  `project.oz` is gone) calls them through the `qdb_row_errors_begin` /
+  `qdb_row_errors_end` externs around the first entry call.
+- The second, strict pass passes the window's (or batch's) selection as the project
+  entry's selection argument; null evaluates every row, so input without a selection
+  re-runs whole and raises the first failing row. A window that selects fewer than
+  half of its rows runs only the masked loop, still with errors deferred first.
 - The browser runtime mirrors this in the `qdb_row_errors_begin` / `qdb_row_errors_end`
   imports of `createQdbEnv`: `holder.deferRowErrors`, `holder.rowErrorDeferred` and
   `deferRowError()`.
