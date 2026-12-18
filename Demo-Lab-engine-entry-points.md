@@ -154,7 +154,7 @@ Method:
 | `SUM(amount) OVER (PARTITION BY region, cat)` | works | — |
 | `amount / SUM(amount) OVER (PARTITION BY region)` | works | — |
 | `SUM(SUM(amount)) OVER (PARTITION BY region)` with `GROUP BY` | works | — |
-| `NULLIF(qty, 0)` | unsupported | #760 (`unknown function: nullif`); `CASE WHEN qty = 0 THEN NULL ELSE qty END` works |
+| `NULLIF(qty, 0)` | works | since #1127 (#760) |
 | `COALESCE(region, 'unknown')`, `COALESCE(amount, 0)` | works | DATE literals in COALESCE: #916 |
 | searched and simple `CASE` | works | — |
 | CTE | works | — |
