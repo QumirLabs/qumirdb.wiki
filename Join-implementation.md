@@ -208,7 +208,7 @@ daemon turned filters off.
 A probe of filter F reads no rows until F is published, so the time from the build's input end
 to the publication sits on the critical path of every query with a filter. Terms: *lane* = a
 build-side hash shuffle of F that adds the join-key hash of each build row to its own partial
-(`rf_build`); *probe* = a `TRuntimeFilterTask` of F, usually right above the probe scan; *cap* =
+(`rf_build`); *probe* = a consumer of F: a Parquet scan lane that probes F itself (below), else a `TRuntimeFilterTask` above the input; *cap* =
 `MaxKeys`, 16,384 distinct hashes, the most that get a filter of their own (below); *Bloom bytes* = the size
 `ChooseRuntimeBloomBytes` fixes at lowering, 12 bits (`RuntimeBloomBitsPerRow`) per estimated build row,
 rounded up to a power of two, within [2 MiB, 64 MiB] (`MaxRuntimeBloomBytes`); *shared Bloom* = the one
@@ -269,6 +269,8 @@ two halves of the array; folding adjacent words is the variant top-bit indexing 
 fits L2 folds no further: a smaller one probes little faster, and every halving lets more rows through.
 At merge: M5 Pro TPC-H SF100 Q5 -1.5% (the one filter above the bound there); Cortex-A76 TPC-H SF10
 -1.9% at 4 workers and -4.6% at 1 worker on the 13 queries that fold, Q20 -11%.
+
+A Parquet scan probes its filters itself ([#1148](https://github.com/QumirLabs/qumirdb/pull/1148)). Its lane waits until every filter it probes is published. For each batch (up to 2^18 rows, across row groups) it decodes the key columns, probes the filters in plan order, each over the rows the earlier ones kept, then decodes the other columns. A batch with no surviving row is dropped, and the run reads on until it moves a batch or reaches the end. Any other input goes through a `TRuntimeFilterTask`, a one-stage `TScanFilter` of the same code. A weak filter pauses per consumer: after at least 6 batches and 32,768 rows, if it kept half of them or more, it passes the next 4k batches unprobed (k grows by one per weak sample up to 16, and a strong sample resets it). At merge (M5 Pro, TPC-H, ABBA with an A/A control): SF10 at 18 workers +2.0-2.4% exec at -0.4-0.6% CPU. This comes from short queries whose scans have fewer lanes than workers, which lose the overlap of decode and probe on two workers. At 1 worker and at SF100 it is neutral. Decoding before the filter publishes was tried and moved to [#1153](https://github.com/QumirLabs/qumirdb/issues/1153).
 
 The merge is one pass over the hashes, in memory bounded by the cap. Before [#773](https://github.com/QumirLabs/qumirdb/pull/773) it radix-sorted all hashes (eight
 scatter passes, 24 bytes per hash) to count the distinct ones. A plan of width 128 has lanes below 2 x cap rows, so on 4 local `qdbd` x 4 TPC-H q12
