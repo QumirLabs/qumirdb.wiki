@@ -256,6 +256,20 @@ Every published filter is a register-blocked Bloom filter (Lang, Neumann, Kemper
 key with no data-dependent branch. `Publish` checks that the word count is a power of two of at
 least 8, which keeps the load of an unselected row in bounds.
 
+Publication then folds the shared Bloom ([#272](https://github.com/QumirLabs/qumirdb/pull/272)). Its size comes
+from the build estimate, at least 2 MiB, and it may hold far fewer keys. While it is larger than a
+core's share of L2 (`L2CacheBytesPerCore()`, 2.67 MiB on an M5 Pro, 512 KiB on a Cortex-A76; 2 MiB,
+`DefaultBloomBytes`, where the size is unknown) and the half would have at most 3/8 of its bits set,
+about 12 bits a key, words 2j and 2j + 1 are OR-ed into word j, down to at least 8 words. A key's word
+is the top bits of its hash, so at half the size it is j: the result is bit for bit the filter the
+same keys build at that size, with no false negatives. Halving a Bloom filter by OR is from Broder,
+Mitzenmacher, "Network Applications of Bloom Filters: A Survey", Internet Mathematics 1(4), 2004,
+[doi:10.1080/15427951.2004.10129096](https://doi.org/10.1080/15427951.2004.10129096). The survey ORs the
+two halves of the array; folding adjacent words is the variant top-bit indexing needs. A filter that
+fits L2 folds no further: a smaller one probes little faster, and every halving lets more rows through.
+At merge: M5 Pro TPC-H SF100 Q5 -1.5% (the one filter above the bound there); Cortex-A76 TPC-H SF10
+-1.9% at 4 workers and -4.6% at 1 worker on the 13 queries that fold, Q20 -11%.
+
 The merge is one pass over the hashes, in memory bounded by the cap. Before [#773](https://github.com/QumirLabs/qumirdb/pull/773) it radix-sorted all hashes (eight
 scatter passes, 24 bytes per hash) to count the distinct ones. A plan of width 128 has lanes below 2 x cap rows, so on 4 local `qdbd` x 4 TPC-H q12
 SF100 merged 3.1M raw hashes in 0.26-0.34 s per node, and the `orders` scan started 0.14-0.49 s
