@@ -59,7 +59,7 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 | `tiny_input_rows` | `int, min 0` | `0` | Scans of at most this many rows are not split; 0 splits every scan. |
 | `morsel_rows` | `int, min 0` | `262144` | Least rows of a morsel that the lanes of a split scan take in turn; 0 keeps static ranges. Added by PR #772. |
 | `staged_filter` | `true\|false` | `true` | Read the columns of a filter over a Parquet scan in stages, each only for the rows the earlier ones keep. Added by PR #468, not merged yet. |
-| `dictionary_strings` | `true\|false` | `false` | Read dictionary-encoded Parquet string columns as dictionary codes and decode them in a stage right after the scan; plan export always reads them dense. See [Dictionary strings](Dictionary-strings). Added by PR #862, not merged yet. |
+| `dictionary_strings` | `true\|false` | `false` | Read dictionary-encoded Parquet string columns as dictionary codes and decode them in a stage right after the scan; plan export always reads them dense. See [Dictionary strings](Dictionary-strings). Added by PR #862. |
 
 ### [join]
 
@@ -98,8 +98,8 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `range_partition` | `auto\|true\|false` | `auto` | Partition a window by key ranges of its sort key instead of hashing its `PARTITION BY` keys ([Window-parallelism](Window-parallelism)): `auto` does for a window over several lanes with at least `range_min_rows` estimated input rows and either no `PARTITION BY` or fewer than 16 estimated partitions per window task; `true` and `false` force one scheme. Only windows whose functions all have a carry take key ranges. Added by PR #747, not merged yet. |
-| `range_min_rows` | `int, min 0` | `1048576` | Estimated input rows from which `auto` partitions a window by key ranges. Added by PR #747, not merged yet. |
+| `range_partition` | `auto\|true\|false` | `auto` | Partition a window by key ranges of its sort key instead of hashing its `PARTITION BY` keys ([Window-parallelism](Window-parallelism)): `auto` does for a window over several lanes with at least `range_min_rows` estimated input rows and either no `PARTITION BY` or fewer than 16 estimated partitions per window task; `true` and `false` force one scheme. Only windows whose functions all have a carry take key ranges. Added by PR #747. |
+| `range_min_rows` | `int, min 0` | `1048576` | Estimated input rows from which `auto` partitions a window by key ranges. Added by PR #747. |
 
 ### [instrumentation]
 
@@ -107,7 +107,7 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 |---|---|---|---|
 | `operators` | `true\|false` | `false` | Report per-operator statistics to stderr. |
 | `row_group_predicate` | `true\|false` | `false` | Report row group predicate decisions to stderr. |
-| `actor_handlers` | `true\|false` | `false` | qdbd only: every 5 s, report to stderr how long the handlers of each kind of actor have run, by message: count, longest run, and counts up to 0.1, 1, 10, 50, 100 and 1000 ms and above. The teardown on `TPoison` counts as the `TPoison` handler (message id 1). Added by PR #803, not merged yet. |
+| `actor_handlers` | `true\|false` | `false` | qdbd only: every 5 s, report to stderr how long the handlers of each kind of actor have run, by message: count, longest run, and counts up to 0.1, 1, 10, 50, 100 and 1000 ms and above. The teardown on `TPoison` counts as the `TPoison` handler (message id 1). Added by PR #803. |
 
 ### [late_materialization]
 
@@ -130,13 +130,13 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `cache_dir` | `string` | (empty) | Persistent cache of compiled kernel dependencies; empty disables it. |
-| `perf` | `bool` | `false` | Write perf jitdump records of the linked kernels (Linux only) to `$JITDUMPDIR/.debug/jit`, else `~/.debug/jit`, for `perf inject --jit`. qdbd reads it at start for its compute actors. Until QumirLabs/qumir#323 is pinned, every JIT opens its own jitdump and qdbd can crash with it on (#779). Added by PR #781, not merged yet. |
+| `perf` | `bool` | `false` | Write perf jitdump records of the linked kernels (Linux only) to `$JITDUMPDIR/.debug/jit`, else `~/.debug/jit`, for `perf inject --jit`. qdbd reads it at start for its compute actors. Until QumirLabs/qumir#323 is pinned, every JIT opens its own jitdump and qdbd can crash with it on (#779). Added by PR #781. |
 
 ### [kernel]
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `backend` | `llvm\|vm\|tpde` | `llvm` | Where generated kernels run: `llvm` (native code from the JIT), `vm` (the Qumir interpreter, one instance per worker) or `tpde` (native code from the TPDE backend of Qumir, no JIT cache; only in `QDB_ENABLE_TPDE` builds, see [TPDE backend](Kernel-compilation-details#tpde-backend)). Plan export ignores it; qdbd compiles its kernel image with it and fails the query on `vm` (PR #714, not merged yet). Experimental: `vm` may crash the process on queries hitting known Qumir VM gaps (QumirLabs/qumir#180-#182, fixes in qumir#184, #185, #188). See [Kernel runner VM plan](Kernel-runner-VM-plan). Added by PR #470, not merged yet. |
+| `backend` | `llvm\|vm\|tpde` | `llvm` | Where generated kernels run: `llvm` (native code from the JIT), `vm` (the Qumir interpreter, one instance per worker) or `tpde` (native code from the TPDE backend of Qumir, no JIT cache; only in `QDB_ENABLE_TPDE` builds, see [TPDE backend](Kernel-compilation-details#tpde-backend)). Plan export ignores it; qdbd compiles its kernel image with it and fails the query on `vm` (PR #714). Experimental: `vm` may crash the process on queries hitting known Qumir VM gaps (QumirLabs/qumir#180-#182, fixes in qumir#184, #185, #188). See [Kernel runner VM plan](Kernel-runner-VM-plan). |
 
 ### [memory]
 
@@ -150,7 +150,7 @@ Read by qdbd only.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `poller` | `auto\|epoll\|uring\|kqueue\|poll\|select` | `auto` | Network poller of qdbd; `auto` is the platform default. qdbd rejects a backend this platform lacks. Only `epoll`, `kqueue` and `poll` on Linux report that an HTTP client hung up, which cancels its query; with `uring`, `select` and `poll` outside Linux such a query runs to its end. A client that half-closes its socket after the request counts as hung up: it gets 400 `query cancelled` with `epoll`, `kqueue` and `poll` on Linux, and the answer (200) with the others (PR #782, not merged yet). |
+| `poller` | `auto\|epoll\|uring\|kqueue\|poll\|select` | `auto` | Network poller of qdbd; `auto` is the platform default. qdbd rejects a backend this platform lacks. Only `epoll`, `kqueue` and `poll` on Linux report that an HTTP client hung up, which cancels its query; with `uring`, `select` and `poll` outside Linux such a query runs to its end. A client that half-closes its socket after the request counts as hung up: it gets 400 `query cancelled` with `epoll`, `kqueue` and `poll` on Linux, and the answer (200) with the others (PR #782). |
 
 ### [actors]
 
@@ -158,4 +158,4 @@ Read by qdbd only.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `threads` | `int, 1..64` | `3` | Loops of the thread pool (`TPoolActorSystem`) that runs the actors of qdbd, their sockets and the HTTP server. A data chunk is written on the loop of its node's socket and parsed on the loop of its inbound connection. The default is the thread budget of the former `net:io_threads=2`: one actor thread and two I/O threads. PR #837 (not merged yet) makes the pool the only engine of qdbd and removes `net:io_threads`. |
+| `threads` | `int, 1..64` | `3` | Loops of the thread pool (`TPoolActorSystem`) that runs the actors of qdbd, their sockets and the HTTP server. A data chunk is written on the loop of its node's socket and parsed on the loop of its inbound connection. The default is the thread budget of the former `net:io_threads=2`: one actor thread and two I/O threads. PR #837 made the pool the only engine of qdbd and removed `net:io_threads`. |

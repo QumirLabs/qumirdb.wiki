@@ -69,7 +69,7 @@ overrides this count and may choose `N` larger than the input lane counts;
 Scan sizing does not change this rule; size-based join partitioning would need a
 separate estimate of build/probe work and partition memory.
 
-### Partition count from estimated rows (PR #897, not merged yet)
+### Partition count from estimated rows (PR #897)
 
 PR #897 (issue #92) sizes the exchanges of windows and grouping sets, and the join under a grouping-sets partial, by the estimated rows of the stage they feed. Terms:
 
@@ -94,7 +94,7 @@ PR #851 (on hold) is the earlier variant of the same scope: 2,097,152 rows per p
 
 ## Morsel scans
 
-Work in progress: PR #772, not merged yet. The idea is in `docs/arch/scan_parallelism.md` of that PR
+Added by PR #772. The idea is in `docs/arch/scan_parallelism.md` of that PR
 (Leis et al., "Morsel-driven parallelism", SIGMOD 2014, doi:10.1145/2588555.2610507).
 
 Terms:
