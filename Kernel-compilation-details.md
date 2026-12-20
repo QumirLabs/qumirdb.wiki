@@ -37,7 +37,7 @@ a wasm32 ABI fallback. Export does not execute the native graph.
 
 ## TPDE backend
 
-Added by PR #709, not merged yet. Experimental; not in CI or the tests.
+Added by PR #709. Experimental; not in CI or the tests.
 `--kernel:backend=tpde` compiles the fused program with the TPDE codegen of
 Qumir instead of LLVM: Qumir lowers it, runs its IR passes, emits one ELF object
 with `TTpdeBackend` and links it with ORC/JITLink, as the LLVM path links cached

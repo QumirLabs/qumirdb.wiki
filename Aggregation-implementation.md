@@ -142,7 +142,7 @@ aggregate rule; see
 PR #387 (open) adds a run-time partial decision for keys without statistics
 (`partial_sample_rows`, `partial_max_groups`); the table above describes master without it.
 
-### Grouping sets: a table per set (PR #899, not merged yet)
+### Grouping sets: a table per set (PR #899)
 
 The rule and its sources (Agarwal et al., VLDB 1996; Gray et al., DMKD 1997) are in
 the "Grouping sets" section that the PR adds to

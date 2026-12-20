@@ -69,7 +69,7 @@ Notes:
 
 How `ApplyWindowTopK`
 ([window_top_k.cpp](https://github.com/QumirLabs/qumirdb/blob/79455b3a/qdb/plan/passes/window_top_k.cpp),
-PR #749, in review) rewrites a filter over a ranking window. It runs in `OptimizeOne` after
+PR #749) rewrites a filter over a ranking window. It runs in `OptimizeOne` after
 `ApplyTopSort`, so `PushDownPredicates` has already moved the filter onto the window and the
 conjuncts over PARTITION BY columns below it. Terms:
 
@@ -150,8 +150,8 @@ Notes:
 ## Which CTE reference is inlined
 
 How `ChooseCteReuse`
-([cte_reuse.cpp](https://github.com/QumirLabs/qumirdb/blob/21fdf9c1/qdb/plan/passes/cte_reuse.cpp), PR #904,
-in review) decides between inlining every reference to a shared definition and materializing it once. It runs in
+([cte_reuse.cpp](https://github.com/QumirLabs/qumirdb/blob/21fdf9c1/qdb/plan/passes/cte_reuse.cpp), PR #904)
+decides between inlining every reference to a shared definition and materializing it once. It runs in
 the CTE phase after `PropagateCteDemands`, before `ApplyCteReuse` and `AttachRuntimeFilters`. Terms:
 
 - *Definition cost*: `Stats_->Cost` of the definition's root.
