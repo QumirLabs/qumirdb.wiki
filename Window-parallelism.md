@@ -143,7 +143,7 @@ rows marked "later" become relevant when the hash scheme gains those functions.
 - One kernel program per window (`CompileWindow`; the stage is `qdb/kernel/state/window.oz`,
   see [Kernel ABI: migrating an operator](Kernel-ABI-migrating-an-operator)). Its entries are
   `create` and `execute`; the slots `run` (sorts, folds the carries of a key range and
-  materializes the rows) and `top` (partial windows only) hold the compiled functions. In the
+  materializes the rows) and `top` (bounded windows only) hold the compiled functions. In the
   range scheme it gains slots 2..4: `qdb_window_range_route` (range ids and `tail` counts of
   one batch), `qdb_window_range_carries` (the scan) and `qdb_window_range_gather`
   (materializes chosen rows: the sample and the per-range batches).
@@ -174,37 +174,42 @@ rows marked "later" become relevant when the hash scheme gains those functions.
 
 ## Partial top-K below a bounded ranking window (PR #902, not merged yet)
 
-`ApplyWindowTopK` (PR #749, `docs/arch/optimizations.md` 2.10) puts a partial copy of a
-ranking window below the window when a filter bounds the rank. Since PR #902 the partial
-window carries the bound itself (`TWindowOperator::TopK`: the function and `K`; plan text
-`window partial rank top=K`, sexpr `(partial rank K)`), computes no column and keeps only
-the rows it ranks at most `K`; there is no filter between the two windows. Terms: `K` is
-the greatest rank that passes the conjunct, the smallest one over all conjuncts;
-a *compaction* sorts the lane's rows collected so far with the window's radix sort and keeps
-the first `K` ranks of every partition (the slot `top` -> `window_keep_top`).
+`ApplyWindowTopK` (PR #749, `docs/arch/optimizations.md` 2.10) bounds a ranking window when
+a filter bounds the rank. Since PR #1185 (in review) the bound sits on the window itself
+(`TWindowOperator::TopK`: the function and `K`; plan text `window rank top=K`, sexpr
+`(top rank K)`): the window keeps only the rows it ranks at most `K` and computes its
+functions over them. Only when an exchange separates the window from its input lanes does
+the lowering add a partial phase per lane, a copy of the window without functions (before
+it, PR #902 put that copy into the plan as `window partial rank top=K` even with one lane,
+where the window then sorted its rows a second time, #1181). Terms: `K` is the greatest
+rank that passes the conjunct, the smallest one over all conjuncts; a *compaction* sorts the
+rows collected so far with the window's radix sort and keeps the first `K` ranks of every
+partition (the slot `top` -> `window_keep_top`).
 
-| Conjunct | `K` | Partial window |
+| Conjunct | `K` | Bound |
 |---|---|---|
 | `rank <= b`, `b >= rank` | `floor(b)` | `top=K`, `rank` |
 | `rank < b`, `b > rank` | `ceil(b) - 1` | `top=K`, `rank` |
 | `rank = b` | `floor(b)` | `top=K`, `rank` |
 | `row_number` in any of the above | as above | `top=K`, `row_number` (any `K` of tied rows) |
 | `b <= 0`, `rank < 1` | `0` | keeps no rows |
-| `b` NaN | none | no partial window (#449) |
-| `dense_rank` in any of the above | none | no partial window: `window_keep_top` has no `dense_rank` rule |
-| `b` not an integer or float constant (a column, a decimal) | none | no partial window |
+| `b` NaN | none | none (#449) |
+| `dense_rank` in any of the above | none | none: `window_keep_top` has no `dense_rank` rule |
+| `b` not an integer or float constant (a column, a decimal) | none | none |
 
 - **When it compacts.** `window_add` (kernel/state/window.oz) compacts when the rows added
   since the last compaction reach both 16384 and the rows the last one kept. A
   compaction that keeps more than half of its rows (many partitions with fewer than `K`
-  rows) turns compaction off; the output call then sorts and cuts the lane once.
-  It materializes only the kept rows (the slot `run`, `do_sort = false`).
+  rows) turns compaction off; the output call then sorts and cuts its rows once.
+  It materializes only the kept rows (the slot `run`, `do_sort = false`), with the
+  window's functions over them; the partial phase has none.
 - **Memory.** The kernel keeps the input batches (`qdb_kernel_keep`) and compacts only the
   row ids. Right after it fills its output it gives the batches back
   (`qdb_kernel_release`), because the output owns its data.
 - **Browser runtime.** The window runs like any other kernel stage.
-- **Entries.** `CompileWindow` throws when a partial window would also get the range
-  entries.
+- **Entries.** `CompileWindow` throws when a bounded window would also get the range
+  entries. A key range continues the ranks of the ranges before it, so `BuildWindowPlanData`
+  leaves its bound out; there only the partial phase before the route keeps a top `K`.
 - **Measurements (Mac M5 Pro, 18 cores, master 2681c42a vs f47e5ad2; full A/B in the
   [PR comment](https://github.com/QumirLabs/qumirdb/pull/902#issuecomment-7557253850)).**
   q67 SF100: partial window 65.2 (+ 0.5 filter) -> 7.65 core-s, output 48.8M -> 19.8K rows,

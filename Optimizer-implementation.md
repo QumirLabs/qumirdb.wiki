@@ -82,61 +82,67 @@ conjuncts over PARTITION BY columns below it. Terms:
   window and `K` folds to a number (`TConstFolder::FoldNumber`: `100`, `2 + 4`); `K` is the
   greatest rank that passes (`r = K` keeps the ranks `<= K`). A NaN bound gives none: how NaN
   compares is still open (#449).
-- *Partial top-K*: `window partial <function> top=K` (sexpr `(partial rank K)`,
-  `TWindowOperator::TopK`), inserted between the window and its input, with the smallest
-  `K` of all rank bounds. It computes no column: it keeps the rows of its lane that the
-  function ranks at most `K` (the slot `top` in `kernel/state/window.oz` -> `window_keep_top`, see
+- *Window bound* (PR #1185, in review; before it a separate `window partial` node): `window
+  <function> top=K` (sexpr `(top rank K)`, `TWindowOperator::TopK`) on the ranking window
+  itself, with the smallest `K` of all rank bounds. The window keeps only the rows that the
+  function ranks at most `K` and computes its functions over them (the slot `top` in
+  `kernel/state/window.oz` -> `window_keep_top`, see
   [Window parallelism](Window-parallelism#partial-top-k-below-a-bounded-ranking-window-pr-902-not-merged-yet)).
-  The window and the original filter stay unchanged above it.
-- *Partial window* (`TWindowOperator::Partial`): lowered by `LowerUnary`, one window task
-  per input lane over that lane's rows, before the hash shuffle by the partition keys (or the
-  gather of a window without PARTITION BY). Its output keeps the input lane count.
+  The original filter stays unchanged above it.
+- *Partial phase*: when an exchange separates the window from its input lanes (the hash
+  shuffle by the partition keys, the gather of a window without PARTITION BY, or the route of
+  the range scheme), `LowerExchangedWindowInput` puts one window task per input lane before
+  it: an exec stage with an owned copy of the window without functions, which keeps the top
+  `K` of its lane's rows and keeps the lane count. Without an exchange (one input lane, or
+  input lanes that hold whole partitions, `KeepsInputPartitions`) there is none: it would
+  sort the rows the window sorts again (#1181).
 
-Why the result is exact: the rows of one lane are a subset of their partition, so a row's
-local rank is at most its global rank. Every row with global rank `<= K` is kept by the
-partial window, and so are all rows ordered before it and its peers, so the window above
-computes the same rank for it. A row with global rank `> K` still has at least `K` kept rows
-strictly before it and fails the original filter. For `row_number` the partial window keeps
-`K` rows per lane and partition; a dropped row has `K` kept rows not after it, so the `K`
-rows the window picks are a valid first `K` of the whole partition, ties broken one of the
-ways the unrewritten plan may break them. A `dense_rank` bound would need every row whose
-local dense rank is `<= K`, more than the rank rule keeps, so it gets no partial window
-(`BuildWindowProgramAst` throws for a top-K function other than `rank` and `row_number`).
+Why the result is exact: the bounded window keeps the rows ranked at most `K`, which lead
+their partitions in sorted order, so they rank the same as over all rows. In the partial
+phase the rows of one lane are a subset of their partition, so a row's local rank is at most
+its global rank. Every row with global rank `<= K` is kept by the partial phase, and so are
+all rows ordered before it and its peers, so the window behind the exchange computes the same
+rank for it. A row with global rank `> K` still has at least `K` kept rows strictly before it
+and the window drops it. For `row_number` the partial phase keeps `K` rows per lane and
+partition; a dropped row has `K` kept rows not after it, so the `K` rows the window picks are
+a valid first `K` of the whole partition, ties broken one of the ways the unrewritten plan
+may break them. A `dense_rank` bound would need every row whose local dense rank is `<= K`,
+more than the rank rule keeps, so it gets no bound (`BuildWindowProgramAst` throws for a
+top-K function other than `rank` and `row_number`).
 
 | SQL construct | Variants | Rule |
 |---|---|---|
-| `SELECT * FROM (SELECT ..., rank() OVER (PARTITION BY p ORDER BY o) AS r FROM t) x WHERE r <= K` | `r < K`, `K >= r`, `K > r`; K a constant expression; `K <= 0` (nothing survives) or above the partition size (everything survives); several PARTITION BY keys, NULL partition or order keys | partial top-K on `rank` |
-| `WHERE r = K` (top row per group with `K = 1`) | `K = r` | partial top-K with `local <= K`; the original filter keeps `r = K` |
-| the same with further conjuncts | `WHERE r <= K AND r > M AND x = 1`, `r <= 100 AND r < 6` | partial top-K from the smallest rank bound (`top=5`); all conjuncts stay in the original filter |
-| `rank() OVER (ORDER BY o)` without PARTITION BY | as above | partial top-K per lane before the gather into the single window task |
-| correlated `(SELECT x FROM v WHERE v.a = t.a ORDER BY e LIMIT n OFFSET m)` | ties on `e`, `LIMIT 0`, no ORDER BY | partial top-K on `row_number` |
+| `SELECT * FROM (SELECT ..., rank() OVER (PARTITION BY p ORDER BY o) AS r FROM t) x WHERE r <= K` | `r < K`, `K >= r`, `K > r`; K a constant expression; `K <= 0` (nothing survives) or above the partition size (everything survives); several PARTITION BY keys, NULL partition or order keys | bound on `rank` |
+| `WHERE r = K` (top row per group with `K = 1`) | `K = r` | bound `top=K`; the original filter keeps `r = K` |
+| the same with further conjuncts | `WHERE r <= K AND r > M AND x = 1`, `r <= 100 AND r < 6` | bound from the smallest rank bound (`top=5`); all conjuncts stay in the original filter |
+| `rank() OVER (ORDER BY o)` without PARTITION BY | as above | bound; with several input lanes a partial phase per lane before the gather into the single window task |
+| correlated `(SELECT x FROM v WHERE v.a = t.a ORDER BY e LIMIT n OFFSET m)` | ties on `e`, `LIMIT 0`, no ORDER BY | bound on `row_number` |
 | `rank()` or `dense_rank()` without ORDER BY | | not applied: every row is a peer with rank 1, nothing would be dropped |
-| `dense_rank() ... WHERE r <= K` | | not applied: the partial window keeps only `rank` or `row_number` bounds |
+| `dense_rank() ... WHERE r <= K` | | not applied: the window keeps only `rank` or `row_number` bounds |
 | a NaN bound | `r <= (1e308 * 10) - (1e308 * 10)` | not applied: the result depends on how NaN compares (#449) |
-| the same window computes another function | `sum(x) OVER w, rank() OVER w AS r ... WHERE r <= K` (one window node for one spec) | not applied: `sum`, `avg`, `max` read rows the partial window drops |
+| the same window computes another function | `sum(x) OVER w, rank() OVER w AS r ... WHERE r <= K` (one window node for one spec) | not applied: `sum`, `avg`, `max` read rows the bound drops |
 | the filter's window computes other functions, the ranking window is below it | `rank() OVER w1 AS r, sum(x) OVER w2 ... WHERE r <= K` | not applied: the rule looks only at the window directly under the filter |
-| the ranking window is above another window | `sum(x) OVER w2, rank() OVER w1 AS r ... WHERE r <= K` | partial top-K between the two windows; the lower window still sees every row |
+| the ranking window is above another window | `sum(x) OVER w2, rank() OVER w1 AS r ... WHERE r <= K` | bound on the ranking window; the lower window still sees every row |
 | a bound that is not a constant | `r <= x`, `r <= p` (even a partition key) | not applied |
 | a filter on a non-ranking column | `WHERE x <= 3` | not applied |
 | only a lower bound | `r >= K`, `r > K` | not applied |
 | a disjunction | `r <= K OR x = 1` | not applied: no top-level conjunct bounds `r` |
 | a list or a negation | `r IN (1, 2)` (planned as `qdb_in_list`), `NOT (r > K)` | not applied yet (follow-up): the existing normalization keeps them as a call and a negation |
 | a bound over a CTE | `WITH c AS (SELECT ..., rank() OVER (...) AS r FROM t) SELECT * FROM c WHERE r <= K` | not applied yet (follow-up): the definition is optimized before the consumer's filter reaches it (`ApplyCteReuse`, `PushConsumerPredicatesIntoDefinitions` run after `OptimizeOne`) |
-| a frame clause | `rank() OVER (ORDER BY o ROWS ...)` | ignored: ranking functions ignore the frame, the partial window has none |
+| a frame clause | `rank() OVER (ORDER BY o ROWS ...)` | ignored: ranking functions ignore the frame, the partial phase has none |
 
 Notes:
 
-- The rule does not consult estimates. When the lanes hold few rows per partition, the
-  partial window drops little and the plan pays one extra lane-parallel sort: 4M rows,
-  5 partitions, 4 workers, a K that drops nothing took 0.30 s wall and 0.82 s CPU against
-  0.34 s and 0.60 s without the rule (review of PR #749).
-- `window partial` is meaningful only under the filter and window the rule puts above it.
-  Its own rows depend on the lane split: a sexpr plan with a bare `(partial)` window under
-  `(<= r 1)` returned 8 rows with `--scheduler:mode=single` and 31 with 4 workers and
-  5 lanes. The sexpr parser accepts the flag so that an EXPLAIN plan runs again; a second
-  optimization adds no other partial window.
-- With one input lane (`--scheduler:mode=single`, a single scan split) the partial window
-  ranks the whole input; the window above then sorts only the survivors.
+- The rule does not consult estimates. When the lanes before an exchange hold few rows per
+  partition, the partial phase drops little and the plan pays one extra lane-parallel sort:
+  4M rows, 5 partitions, 4 workers, a K that drops nothing took 0.30 s wall and 0.82 s CPU
+  against 0.34 s and 0.60 s without the rule (review of PR #749).
+- A sexpr plan from EXPLAIN carries the bound as `(top rank K)` and runs again; a second
+  optimization keeps it. The bound does not depend on the lane split: the partial phase is
+  added by the lowering, never by the plan.
+- With one input lane (`--scheduler:mode=single`, a single scan split) the bounded window
+  ranks the whole input once; before PR #1185 a partial window sorted it first and the
+  window sorted the survivors again, twice the work when few rows dropped (#1181).
 - `--optimizer:dump_passes=true` prints the plan after `ApplyWindowTopK`.
 - A window without such a filter is parallel only across its partitions;
   [Window parallelism](Window-parallelism) (issue #324) splits large partitions.
