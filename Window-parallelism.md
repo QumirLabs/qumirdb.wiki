@@ -172,10 +172,10 @@ rows marked "later" become relevant when the hash scheme gains those functions.
 4. Later: the histogram skew rule, relays for route outputs across qdbd nodes, and the
    "later" rows of the function table as those functions reach exec.
 
-## Partial top-K below a bounded ranking window (PR #902, not merged yet)
+## Partial top-K below a bounded ranking window
 
 `ApplyWindowTopK` (PR #749, `docs/arch/optimizations.md` 2.10) bounds a ranking window when
-a filter bounds the rank. Since PR #1185 (in review) the bound sits on the window itself
+a filter bounds the rank. Since PR #1185 the bound sits on the window itself
 (`TWindowOperator::TopK`: the function and `K`; plan text `window rank top=K`, sexpr
 `(top rank K)`): the window keeps only the rows it ranks at most `K` and computes its
 functions over them. Only when an exchange separates the window from its input lanes does

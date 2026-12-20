@@ -82,7 +82,7 @@ conjuncts over PARTITION BY columns below it. Terms:
   window and `K` folds to a number (`TConstFolder::FoldNumber`: `100`, `2 + 4`); `K` is the
   greatest rank that passes (`r = K` keeps the ranks `<= K`). A NaN bound gives none: how NaN
   compares is still open (#449).
-- *Window bound* (PR #1185, in review; before it a separate `window partial` node): `window
+- *Window bound* (PR #1185; before it a separate `window partial` node): `window
   <function> top=K` (sexpr `(top rank K)`, `TWindowOperator::TopK`) on the ranking window
   itself, with the smallest `K` of all rank bounds. The window keeps only the rows that the
   function ranks at most `K` and computes its functions over them (the slot `top` in
