@@ -12,7 +12,7 @@ Terms: *work slots* are the i64 slots per row of the work buffer that the caller
 |---|---|---|---|
 | TINYINT, SMALLINT, INTEGER, DATE, REAL, unsigned up to 32 bits | `sort_fixed_rowids` | `qumir_radix_key` in a `u32` array | 2 (16 B) |
 | BIGINT, DOUBLE, DECIMAL(p ≤ 18), UBIGINT | `sort_fixed_rowids` | `qumir_radix_key` in a `u64` array | 3 (24 B) |
-| VARCHAR | `sort_string_rowids` | first 8 bytes big-endian, ties by full compare | 4 (32 B) |
+| VARCHAR | `sort_string_rowids` | 7-byte chunk + bytes left (≤ 8) in a `u64`, MSD by chunk | 4 (32 B) |
 | BOOLEAN | `sort_bool_rowids` | the value bit | 1 |
 | DECIMAL(p > 18) | `sort_binint_rowids` | low word, then high word | 1 |
 
@@ -38,10 +38,19 @@ The work buffer holds, in this order, the first key array, the second key array 
 
 ## String keys
 
-`sort_string_rowids` sorts `(prefix, row id)` pairs: 8 passes over the 64-bit prefix, two per step (to `pair_work` and back), so the pairs end in place. Then runs of equal prefixes are sorted by the full string compare.
+Checked against [`e3acdc43`](https://github.com/QumirLabs/qumirdb/commit/e3acdc43) (PR #1179). `sort_string_rowids` is an MSD radix sort over 7-byte chunks (McIlroy, Bostic and McIlroy, "Engineering Radix Sort", Computing Systems 6(1), 1993).
+
+| Step | Rule |
+|---|---|
+| Key at depth `d` | `u64`: string bytes `[d, d+7)` zero-padded, then the count of bytes left clipped to 8. A string that ends in the chunk sorts before longer strings with the same bytes, so the order is plain byte order (`""` < `"\0"`). |
+| One chunk | `sr_keyed_sort`, the stable LSD sort of fixed-width keys, with its skipped passes; it returns where the runs of equal keys end. |
+| Ties | Equal keys with fewer than 8 bytes left are equal strings. Ties with 8 bytes left go to the next chunk: up to 32 rows by insertion with `sr_sort_compare` from that chunk on, longer runs from a stack in the fourth work slot (at most n / 11 entries). |
+| NULLs | As in `sort_fixed_rowids_nullable`: NULL rows keep their input order at the chosen end, only valid rows are sorted. |
+
+The earlier prefix sort (8 passes over an 8-byte prefix, then a merge sort of each run of equal prefixes from byte 0) made keys with a common 8-byte prefix, such as `customer0` … `customer11`, one O(n log n) comparison sort (#1177). It is in [Radix sort history](Radix-sort-history).
 
 ## Measurements
 
-The speed and memory tables, 20M rows on a Mac, are in PR #755 (float keys) and PR #763 (integer keys, skipped passes, u32 keys).
+The speed and memory tables, 20M rows on a Mac, are in PR #755 (float keys) and PR #763 (integer keys, skipped passes, u32 keys), and PR #1179 (string keys).
 
 The first top-N merge kernel, `top_sort.oz`, and how the top-N developed from it, are in [Top-sort history](Top-sort-history). The first radix sort kernels, the deleted string sort `sort_strings.oz`, and how the sort developed from them are in [Radix sort history](Radix-sort-history).
