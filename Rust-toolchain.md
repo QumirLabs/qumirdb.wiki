@@ -10,6 +10,11 @@ machine that runs queries over external modules needs one. Two code paths in
   -Z build-std=std,panic_abort` with `RUSTC_BOOTSTRAP=1`, because Rust ships no
   prebuilt wasm64 std.
 
+Both paths (and wasm32) append one flag set, `RustCodegenFlags`: `-C opt-level=2
+-C debug-assertions=off -C overflow-checks=off -C codegen-units=1`, so integer
+overflow wraps on every target (PR #1192). The cargo child drops
+`CARGO_ENCODED_RUSTFLAGS`, so the environment cannot change these flags.
+
 Two consequences follow. The `rust-src` component is mandatory (`build-std`
 compiles std from source), and **the Rust release must match the LLVM the engine
 links against**: LLVM 20 pairs with Rust 1.90.0, the version pinned in
