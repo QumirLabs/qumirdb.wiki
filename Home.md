@@ -7,6 +7,7 @@ Welcome to the qumirdb wiki!
 - [Fuzzing](Fuzzing) — the libFuzzer targets of the SQL pipeline, local runs, and the nightly ClusterFuzzLite job with its issue gate (PR #589).
 - [TPC-H decimal data (SF1, SF10)](TPC-H-decimal-data) — the `DECIMAL(15,2)` Parquet variant under `~/Projects/tpch/decimal`, how it was made, and the DuckDB references for it.
 - [New decorrelation pipeline (in development)](Decorrelation-pipeline) — the new builder in `qdb/plan/build/`, dependent joins and outer references, `--optimizer:decorrelation=new`, status and next steps.
+- [HOP windows (in development)](HOP-windows) — `HOP(input, time, slide, size [, offset])`: what is merged, the per-window semantics (the window is the first key of an aggregate), what is refused for now, and the two PR steps.
 - [Float32 engine plan](Float32-engine-plan) — REAL (Parquet FLOAT) as a 4-byte `f32` through the engine: SQL rules now and after (PostgreSQL, with DuckDB differences), and six PR stages.
 - [Window functions: parallelism inside a partition (in development)](Window-parallelism) — issue #324: when the hash scheme by `PARTITION BY` is enough, the range scheme with sampled splitters and carries, what crosses a range boundary per function, and the PR stages.
 - [Browser Parquet column reader in oz (plan)](Browser-Parquet-reader-plan) — column chunk bytes from OPFS straight into the wasm arena, pages decoded in oz; decisions, the Chrome probe, and the PR steps.
