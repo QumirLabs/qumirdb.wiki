@@ -69,7 +69,7 @@ A *stream* is an unbounded source: a table whose `ITable::IsStream()` is true, s
 |---|---|---|---|
 | Filter, project | Unchanged. | A stream. | A windowed stream. |
 | Inner join with a table | Unchanged. | Allowed, no HOP needed: the table is the build side, the stream the probe side. | The same; the window is unchanged. |
-| Outer join with a table | Unchanged. | Only with the stream on the preserved side. | The same. |
+| Outer join with a table | Unchanged. | Only with the stream on the preserved side; without an equality key, only as the left input of `LEFT JOIN`. | The same. |
 | Join of two streams, any windowing | — | Not supported. | Not supported. |
 | Join with HOP over a table | HOP on both sides: not supported. | Not supported: the windows would follow the table's time. | HOP on both sides: not supported. |
 | Aggregate | Unchanged. | Not supported: it never finishes. | Not supported until watermark propagation and a window flush call in the kernel API exist; the hash tables do not delete, so it may also need another layout. |
@@ -80,8 +80,9 @@ A *stream* is an unbounded source: a table whose `ITable::IsStream()` is true, s
 | Refusals of SQL constructs | `qdb/plan/build.cpp` | As for HOP; the error names the stream when no HOP is below. |
 | Join and aggregate refusals | `GroupByHopWindows`, the walk above | A plan property, so one check covers every route: `JOIN`, comma `FROM`, CTEs, decorrelation, `GROUP BY`, `COUNT(DISTINCT)`. "an aggregate over a stream is not supported", with or without HOP. |
 | Build side | `StreamJoinBuildSide`, asked by `ChooseJoinBuildSide` (`qdb/exec/planner_helpers.cpp`) and `CanPublishRuntimeFilter` (`qdb/plan/passes/runtime_filters.cpp`) | A stream is never the build side of a hash join or a runtime filter producer, whatever the estimates. Join order and DPccp do not pick build sides, so the tables still reorder freely around the stream. Runtime filters from table builds reach the stream scan. |
+| Keyless joins | `KeylessJoinPlan` (`qdb/scheduler/lowering/plan_lowerer.cpp`), asking `StreamJoinBuildSide` | An inner keyless join streams the stream and broadcasts the other input, whatever the estimates. The other keyless joins store their right input until it ends, so a stream there is refused when lowering: "a stream on the right of an outer, SEMI or ANTI join without equality keys is not supported" (in practice `t RIGHT JOIN s` without an equality key). |
+| Join table | `UsesRowJoinTable` (`plan_lowerer.cpp`) | An outer, SEMI or ANTI stream join with a residual runs on the row join table whatever `join:table` says. The symmetric table decides such a residual only with the preserved side built, and there that side is the stream. The symmetric table itself is unchanged; the browser export, symmetric only, reads no streams. |
 
 Open for stream lowering:
-- Keyless joins pick the broadcast side by cost (`ChooseKeylessInnerJoin`); a keyless RIGHT join stores its right input.
-- On the symmetric join table, an outer, semi or anti join with a residual decides by key alone when the table is built: stream joins need the row join table.
 - Mark joins keep the automatic build side.
+- `Windowing()` sees through `TCteRef` but not `TCteConsumer`. No query needs it yet: a CTE is materialized only with two references, and two references to a stream always meet in a refused join, set operation or subquery.
