@@ -60,6 +60,6 @@ Terms:
 | Part | Plan |
 |---|---|
 | Unbounded reading | A query tails the topic past the end offset until the client disconnects or cancels it. |
-| Results | Rows go to the client as they come, not after the scan ends. |
+| Results | Rows go to the client as they come, not after the scan ends, over the chunked `/api/run` answers (#1212). |
 | Cancel on disconnect | A tailing query ends when its client disconnects, on every poller: today select and uring do not report a hang-up, and such a query would never end. |
 | `start` key | Where a read begins: earliest, latest, an offset or a time. |
