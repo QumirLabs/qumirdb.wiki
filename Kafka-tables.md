@@ -51,9 +51,9 @@ Terms:
 | Event loop | librdkafka wakes the actor through `rd_kafka_queue_cb_event_enable` with a local message; the actor drains its queues without blocking (up to 16 batches of 256 messages, then it yields). No extra threads and no blocking polls on actor threads. |
 | End | The read finds the end offset with `ListOffsets`, then fetches from the earliest offset. It ends at the first message at or past the end offset, or at the partition end. An empty partition ends at once. Each finished read logs `Kafka: <topic> partition <p> read offsets [first, end)`. |
 | Inbox | Bounded in bytes: 16 MiB per read. A full inbox pauses the partition; the actor resumes it when the scan has taken it down to half. Offsets already delivered are dropped, so a resume neither loses nor repeats values. |
-| Wake-up | A scan that finds its inbox empty returns `WAITING`. The inbox wakes it once per empty → non-empty change (or at its end or error) through a generic hook: `ISource::BindWake` / `Waiting`. The compute actor binds each scan task to a local message that reschedules the task, and drops the message once its slot is released. |
+| Wake-up | A scan that finds its inbox empty returns `WAITING`. The inbox wakes it once per empty → non-empty change (or at its end or error) through a generic hook: `ISource::BindWake` / `Waiting`. The compute actor binds every scan to its notification channel: the wake queues the scan's task and claims the actor's one `TNotify`, and the actor schedules the queued scans when it drains the channel, as it does for remote sinks. |
 | Errors | A broker or partition error fails the inbox; the scan throws it, and the query fails with the topic, partition and broker list in the text. |
-| Cancel | A cancelled or failed query destroys its graph; the source closes its inbox, and the actor stops the read and drops the assignment. |
+| Cancel | A cancelled or failed query destroys its graph; the source closes its inbox, and the actor stops the read and drops the assignment. The inbox runs a wake under its mutex and drops it on close, and the channel dies after the graph, so a wake that comes late does no harm. |
 
 ## PR 3
 
