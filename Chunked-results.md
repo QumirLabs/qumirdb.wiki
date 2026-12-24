@@ -14,6 +14,7 @@ Terms:
 | `EXPLAIN` | 200, chunked | One chunk with the plan text, no timings and no trailers. |
 | Error before the first part (parse, plan, compile, no compute nodes, a cancel before any row) | 400, or 503 with no compute nodes; `Content-Length` | Unchanged. |
 | Error after the headers (a compute error, a cancel mid-stream) | 200 headers already sent | The error text is the last data chunk. The body has no last chunk, and the server closes the connection. curl exits with 18 ("transfer closed with outstanding read data remaining"); Python `http.client` raises `IncompleteRead`. |
+| HTTP/1.0 request | 200, no `Transfer-Encoding` (RFC 9112, section 6.1); the body ends when the connection closes | The parts are written as they are. There are no trailers, so no `X-Qdb-Rows` and `X-Qdb-Execute-Seconds`. A late error appends its text before the close, and the client cannot tell this from a complete answer. |
 
 ## Timings
 
