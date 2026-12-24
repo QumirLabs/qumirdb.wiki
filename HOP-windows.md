@@ -12,8 +12,9 @@ Support grows step by step. Constructs not listed as supported are refused with 
 |---|---|---|
 | Filter, project | Row by row, unchanged. | — |
 | Aggregate, with or without `GROUP BY` | `$window_start` becomes the first, most significant group key. Without `GROUP BY` the query gives one row per non-empty window. | — |
-| Join with HOP on one side | Unchanged: the other side applies to every window. HOP may be on the probe or the build side. | The window in the build key, to evict closed windows from the hash table (open question). |
+| Join with HOP on one side | Unchanged: the other side applies to every window. HOP may be on the probe or the build side, and on the preserved side of an outer join. | The window in the build key, to evict closed windows from the hash table (open question). |
 | Join with HOP on both sides | Refused ("both sides"). | Window join. |
+| Outer join with HOP on the null-supplying side | Not supported: a padded row would belong to no window, a `$window_start = NULL` group. | The window as a join key. |
 | Sort, `ORDER BY`, `LIMIT`, top-N | Not supported. | Global `LIMIT` or per window (open question). |
 | `DISTINCT`, window functions, `UNION` / `INTERSECT` / `EXCEPT` | Not supported. | The window into the key or into `PARTITION BY`. |
 | Subqueries over HOP: scalar, `IN`, `EXISTS`, correlated | Not supported. | — |
@@ -45,7 +46,7 @@ Terms: *windowed* — the rows of HOP through filters, projections and joins wit
 |---|---|---|
 | Refusals | `qdb/plan/build.cpp` | Checked when the construct is built: only the builder tells SQL constructs apart (`SELECT DISTINCT` and `GROUP BY` both become a key-only aggregate; a subquery and a user join both become a join; `COUNT(DISTINCT)` has two aggregates on purpose). A subquery is refused when it reads HOP, also through a CTE; a subquery over plain tables inside a windowed query is a join with HOP on one side. |
 | Aggregate key | `qdb/plan/passes/hop_windows.cpp`, at the end of `BuildPlan` | Every aggregate over windowed rows gets `$window_start` as its first key; a global aggregate becomes grouped. The projections between HOP and the aggregate, CTE definitions included, pass `$window_start` on. A rewrite of the built plan, because the builder addresses columns by label position and has built those projections before it sees the aggregate. |
-| Outer join with HOP on the padded side | — | Padded rows have a NULL `$window_start`, so an aggregate puts them into one NULL-window group. |
+| Join refusals | `qdb/plan/passes/hop_windows.cpp`, in the same walk | HOP on both sides, or on the null-supplying side of an outer join. A plan property, so one check covers every route: `JOIN`, comma `FROM`, CTE self-joins and decorrelation. The walk is post-order, so the projections below an aggregate never see such a join. |
 
 | Pass | With HOP |
 |---|---|
