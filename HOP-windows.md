@@ -58,3 +58,30 @@ Terms: *windowed* — the rows of HOP through filters, projections and joins wit
 | Partitioning (lowering) | HOP keeps the hash partitioning of its input. Takes effect once step 2 gives HOP lanes. |
 | Limit pushdown, top sort, window top-K, late materialization | Nothing to move: sorts, limits and window functions over HOP are refused, and these passes stop at operators they do not know. |
 | CTE reuse | Generic: a windowed CTE has one reader, as a second reader would need a join with HOP on both sides, a set operation or a subquery. |
+
+## Streams
+
+A *stream* is an unbounded source: a table whose `ITable::IsStream()` is true, such as a Kafka topic in `qdbd` (Kafka-tables). Its rows never end, so nothing may wait for its end. Plan rules: PR #1211; lowering and execution come later.
+
+`Windowing()` in `qdb/plan/passes/hop_windows.cpp` is the one bottom-up property for tables, streams and HOP windows. Terms: *table* — `None`, `Windowed` or `Aggregated` from above; *stream* — the rows of a stream through filters, projections and joins with a table (`Stream`); *windowed stream* — HOP over a stream, through the same operators (`WindowedStream`); an aggregate over a windowed stream is `AggregatedStream`, whose groups never end either.
+
+| SQL construct | Over a table | Over a stream | Over a windowed stream |
+|---|---|---|---|
+| Filter, project | Unchanged. | A stream. | A windowed stream. |
+| Inner join with a table | Unchanged. | Allowed, no HOP needed: the table is the build side, the stream the probe side. | The same; the window is unchanged. |
+| Outer join with a table | Unchanged. | Only with the stream on the preserved side. | The same. |
+| Join of two streams, any windowing | — | Not supported. | Not supported. |
+| Join with HOP over a table | HOP on both sides: not supported. | Not supported: the windows would follow the table's time. | HOP on both sides: not supported. |
+| Aggregate | Unchanged. | Not supported: it never finishes. | `$window_start` becomes the first key, as above. Window eviction comes later. |
+| Sort, `ORDER BY`, `LIMIT`, `DISTINCT`, window functions, set operations, subqueries over it | Unchanged. | Not supported ("… over a stream"). | Not supported ("… over HOP"). |
+
+| Part | Where | Rule |
+|---|---|---|
+| Refusals of SQL constructs | `qdb/plan/build.cpp` | As for HOP; the error names the stream when no HOP is below. HOP over a stream is allowed. |
+| Join and aggregate refusals | `GroupByHopWindows`, the walk above | A plan property, so one check covers every route: `JOIN`, comma `FROM`, CTEs, decorrelation. |
+| Build side | `StreamJoinBuildSide`, asked by `ChooseJoinBuildSide` (`qdb/exec/planner_helpers.cpp`) and `CanPublishRuntimeFilter` (`qdb/plan/passes/runtime_filters.cpp`) | A stream is never the build side of a hash join or a runtime filter producer, whatever the estimates. Join order and DPccp do not pick build sides, so the tables still reorder freely around the stream. Runtime filters from table builds reach the stream scan. |
+
+Open for stream lowering:
+- Keyless joins pick the broadcast side by cost (`ChooseKeylessInnerJoin`); a keyless RIGHT join stores its right input.
+- On the symmetric join table, an outer, semi or anti join with a residual decides by key alone when the table is built: stream joins need the row join table.
+- Mark joins keep the automatic build side.
