@@ -1,9 +1,12 @@
 A Kafka topic read as a table by `qdbd`. The work is in development. It is built only with `QDB_ENABLE_KAFKA`, because the `qdb` CLI has no event loop.
 
 Steps:
-- PR 1 (#1210, in review): the table file, `TKafkaTable`, `TRawCodec` and `TKafkaSource` in `qdbd/sources/kafka/`, and the daemon's table resolver.
-- PR 2: the Kafka actor that owns librdkafka and fills the scan.
+- PR 1 (#1210, merged): the table file, `TKafkaTable`, `TRawCodec` and `TKafkaSource` in `qdbd/sources/kafka/`, and the daemon's table resolver.
+- PR 2 (#1213, in review): the Kafka actor in `qdbd/actors/kafka/` that owns librdkafka and fills the scans. A query reads each partition up to the end offset it had when the read began, then ends.
+- PR 3: unbounded reading (see the last table).
 - `HOP` over a Kafka table is the first consumer, built step by step. Rows that arrive out of time order give an imprecise result.
+
+A Kafka table is a stream (`ITable::IsStream`, #1211): the plan refuses aggregates, sort, `LIMIT`, `DISTINCT`, window functions, set operations, subqueries and joins of two streams over it, and a join with a table builds the table and probes the stream.
 
 Terms:
 - *Table file*: `<data dir>/<table>.kafka`.
@@ -29,6 +32,34 @@ schema = <struct (ts i64) (user i64) (amount i64)>
 | `Path()` | The table file's path. Every node has the data directory, so a node can open the table from the path alone. | — |
 | Table metadata | `TKafkaTable` holds only the path, brokers, topic, codec and schema. It holds no execution state. | — |
 | Statistics, lookup, dictionaries | None: the statistics are unknown, there is no late materialization, and no column is read as dictionary codes. | — |
-| Scan units (`PruneRowGroups`) | The topic is one unit, so the scan has one lane. | One unit per partition, counted from the broker metadata by the actor. |
-| Scan (`TKafkaSource`) | Each source owns its input, a `TKafkaMessages` queue, so two scans or two queries never share one. The source takes queued values until the batch reaches about 2^18 rows; a value is never split, so a batch can exceed that by one value. It reads only the restricted columns. `NextFiltered` decodes the filter's columns first, so a batch the filter drops whole decodes nothing else. The scan ends when the queue is empty. | The actor fills each scan's input, and the scan waits for more values instead of ending. |
-| Execution | `EXPLAIN` works, also with `HOP`. `TKafkaTable::MakeSource` fails with `cannot scan Kafka table '<path>': nothing reads topic '<topic>' yet`. Lowering already calls it for the narrowed schema of the scan, so the query fails there with HTTP 400 and the node keeps running. | PR 2: `MakeSource` builds a source whose input the actor fills. It must stay cheap, because lowering calls it only for the schema. |
+| Scan units (`PruneRowGroups`) | One unit per partition. The partition count comes from the topic metadata, read on the compile thread with a 10 s timeout. A topic that does not exist fails the query with the broker's error. | — |
+| Scan lanes | Lowering gives every unit of a stream a lane of its own and no morsels, so the parallelism is the partition count. Uneven partitions give uneven lanes. | — |
+| Scan (`TKafkaSource`) | `MakeSource` only stores its arguments, so lowering can call it for the schema; no broker is contacted. The source asks the node's actor for an inbox when it first reads a partition, takes values until the batch reaches about 2^18 rows and never mixes partitions in one batch. A value is never split. It reads only the restricted columns, and `NextFiltered` decodes the filter's columns first. | — |
+| Execution | `EXPLAIN` works, also with `HOP`. A Kafka scan runs only in `qdbd`: its task must be able to wait. | — |
+
+## The Kafka actor
+
+Terms:
+- *Read*: one partition of one topic read for one scan, from the earliest offset to the end offset.
+- *End offset*: the partition's latest offset (read-committed) when the read began.
+- *Inbox*: the bytes of the values a read has fetched and its scan has not taken yet.
+
+| Part | Rule |
+|---|---|
+| Ownership | One `TKafkaActor` per node, registered on the first read. It owns the librdkafka consumers and their queues; no other code calls librdkafka on the read path. |
+| Consumers | Partitions are assigned by hand: no consumer group, no offset commits. One consumer per broker list serves the reads; a second read of a partition that is being read takes another consumer, because librdkafka cannot start a partition twice on one consumer. |
+| Event loop | librdkafka wakes the actor through `rd_kafka_queue_cb_event_enable` with a local message; the actor drains its queues without blocking (up to 16 batches of 256 messages, then it yields). No extra threads and no blocking polls on actor threads. |
+| End | The read finds the end offset with `ListOffsets`, then fetches from the earliest offset. It ends at the first message at or past the end offset, or at the partition end. An empty partition ends at once. Each finished read logs `Kafka: <topic> partition <p> read offsets [first, end)`. |
+| Inbox | Bounded in bytes: 16 MiB per read. A full inbox pauses the partition; the actor resumes it when the scan has taken it down to half. Offsets already delivered are dropped, so a resume neither loses nor repeats values. |
+| Wake-up | A scan that finds its inbox empty returns `WAITING`. The inbox wakes it once per empty → non-empty change (or at its end or error) through a generic hook: `ISource::BindWake` / `Waiting`. The compute actor binds each scan task to a local message that reschedules the task, and drops the message once its slot is released. |
+| Errors | A broker or partition error fails the inbox; the scan throws it, and the query fails with the topic, partition and broker list in the text. |
+| Cancel | A cancelled or failed query destroys its graph; the source closes its inbox, and the actor stops the read and drops the assignment. |
+
+## PR 3
+
+| Part | Plan |
+|---|---|
+| Unbounded reading | A query tails the topic past the end offset until the client disconnects or cancels it. |
+| Results | Rows go to the client as they come, not after the scan ends. |
+| Cancel on disconnect | A tailing query ends when its client disconnects, on every poller: today select and uring do not report a hang-up, and such a query would never end. |
+| `start` key | Where a read begins: earliest, latest, an offset or a time. |
