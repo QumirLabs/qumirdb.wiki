@@ -17,6 +17,8 @@ Support grows step by step. Constructs not listed as supported are refused with 
 | Sort, `ORDER BY`, `LIMIT`, top-N | Not supported. | Global `LIMIT` or per window (open question). |
 | `DISTINCT`, window functions, `UNION` / `INTERSECT` / `EXCEPT` | Not supported. | The window into the key or into `PARTITION BY`. |
 | Subqueries over HOP: scalar, `IN`, `EXISTS`, correlated | Not supported. | — |
+| Aggregate over a windowed aggregate; `GROUPING SETS`, `ROLLUP`, `CUBE` | Not supported. | — |
+| HOP over a windowed relation | Not supported. | — |
 | Naming `$window_start` / `$window_end` in SQL | Not possible: the columns have no label. | Visible names (open question). |
 
 ## Steps
@@ -30,6 +32,28 @@ Support grows step by step. Constructs not listed as supported are refused with 
      - runtime filters through HOP;
      - HOP keeps the partitioning of its input.
    - Also in this step: the aggregate key rule, and the refusals from the table.
+   - Rules and refusals: see "Optimizer step" below.
 2. **Task graph.**
    - HOP is lowered into `THopTask` lanes, one per input lane.
    - The SQL regression suite checks it against DuckDB, with references from equivalent `generate_series` queries that carry explicit window keys.
+
+## Optimizer step
+
+Terms: *windowed* — the rows of HOP through filters, projections and joins with HOP on one side (CTE references included); *aggregated* — the groups of an aggregate over windowed rows, through the same operators.
+
+| Part | Where | Rule |
+|---|---|---|
+| Refusals | `qdb/plan/build.cpp` | Checked when the construct is built: only the builder tells SQL constructs apart (`SELECT DISTINCT` and `GROUP BY` both become a key-only aggregate; a subquery and a user join both become a join; `COUNT(DISTINCT)` has two aggregates on purpose). A subquery is refused when it reads HOP, also through a CTE; a subquery over plain tables inside a windowed query is a join with HOP on one side. |
+| Aggregate key | `qdb/plan/passes/hop_windows.cpp`, at the end of `BuildPlan` | Every aggregate over windowed rows gets `$window_start` as its first key; a global aggregate becomes grouped. The projections between HOP and the aggregate, CTE definitions included, pass `$window_start` on. A rewrite of the built plan, because the builder addresses columns by label position and has built those projections before it sees the aggregate. |
+| Outer join with HOP on the padded side | — | Padded rows have a NULL `$window_start`, so an aggregate puts them into one NULL-window group. |
+
+| Pass | With HOP |
+|---|---|
+| Column pruning | HOP asks its input for the needed input columns and the time column. |
+| Predicate pushdown (`equijoin`) | Conjuncts over input columns go below HOP; conjuncts over `$window_*` stay above. |
+| Statistics | Rows = input rows × size / slide; input column statistics stay; window columns have none. |
+| Join order, DPccp, flattening | HOP is a leaf relation. |
+| Runtime filters | Pass through HOP to the scan when the probe keys are input columns. |
+| Partitioning (lowering) | HOP keeps the hash partitioning of its input. Takes effect once step 2 gives HOP lanes. |
+| Limit pushdown, top sort, window top-K, late materialization | Nothing to move: sorts, limits and window functions over HOP are refused, and these passes stop at operators they do not know. |
+| CTE reuse | Generic: a windowed CTE has one reader, as a second reader would need a join with HOP on both sides, a set operation or a subquery. |
