@@ -1,4 +1,4 @@
-`HOP(input, time, slide, size [, offset])` repeats every input row once per window that holds it. Window n covers `[offset + n·slide, offset + n·slide + size)`, n ≥ 0. The grid is absolute, so every batch and every lane agree on it. The window column `$window_start` has no label: SQL cannot name it, and `*` skips it. `$window_end = start + size` will be added together with window names visible in SQL.
+`HOP(input, time, slide, size [, offset])` repeats every input row once per window that holds it. Window n covers `[offset + n·slide, offset + n·slide + size)`, n ≥ 0. The grid is absolute, so every batch and every lane agree on it. The window columns are `window_start` and `window_end = window_start + size` of the HOP relation (step 3); `*` gives them after the input columns.
 
 Merged so far: the parser (#1165), the plan operator with typing and column qualification (#1170), the kernel and the scheduler task (#1207).
 
@@ -20,7 +20,7 @@ Support grows step by step. Constructs not listed as supported are refused with 
 | Subqueries over HOP: scalar, `IN`, `EXISTS`, correlated | Not supported. | — |
 | Aggregate over a windowed aggregate; `GROUPING SETS`, `ROLLUP`, `CUBE` | Not supported. | — |
 | HOP over a windowed relation | Not supported. | — |
-| Naming the window in SQL | Not possible: `$window_start` has no label. | Step 3: `window_start` / `window_end` of the HOP relation. |
+| Naming the window in SQL | `window_start` / `window_end` of the HOP relation, see step 3 (#1233). | — |
 
 ## Steps
 
@@ -38,7 +38,7 @@ Support grows step by step. Constructs not listed as supported are refused with 
    - HOP is lowered into `THopTask` lanes, one per input lane.
    - The SQL regression suite checks it against DuckDB, with references from equivalent `generate_series` queries that carry explicit window keys.
    - Merged as #1229 (dc2668fb, 2026-12-25); see "Task graph step" below.
-3. **Window names** (owner, 2026-12-25; after #1229). The window columns belong to the HOP relation, as a table function in FROM does in PostgreSQL:
+3. **Window names** (owner, 2026-12-25; after #1229; in review as #1233). The window columns belong to the HOP relation, as a table function in FROM does in PostgreSQL:
 
 | Case | Rule |
 |---|---|
@@ -48,7 +48,7 @@ Support grows step by step. Constructs not listed as supported are refused with 
 | An input column named `window_start` or `window_end` | Refused: it would clash with the window column. |
 | Two HOPs without aliases | Refused, "specified more than once", as two `generate_series` are in PostgreSQL. With aliases `x`, `y`: `x.window_start`, `y.window_start`. |
 | HOP over HOP | The inner window columns are input columns of the outer HOP; rename them in a subquery. |
-| `window_end` | `window_start + size`. |
+| `window_end` | `window_start + size`: a projection over HOP that `BuildPlan` drops when nothing reads it; above an aggregate, computed from the window start key. |
 
 4. **Watermarks** (design, discussed with the owner on 2026-12-25; after step 3). Aggregates over a windowed stream close their windows by event time; see "Watermarks" below.
 
@@ -61,7 +61,7 @@ Terms: *windowed* — the rows of HOP through filters, projections and joins wit
 | Part | Where | Rule |
 |---|---|---|
 | Refusals | `qdb/plan/build.cpp` | Checked when the construct is built: only the builder tells SQL constructs apart (`SELECT DISTINCT` and `GROUP BY` both become a key-only aggregate; a subquery and a user join both become a join; `COUNT(DISTINCT)` has two aggregates on purpose). A subquery is refused when it reads HOP, also through a CTE; a subquery over plain tables inside a windowed query is a join with HOP on one side. |
-| Aggregate key | `qdb/plan/passes/hop_windows.cpp`, at the end of `BuildPlan` | Every aggregate over windowed rows gets `$window_start` as its first key; a global aggregate becomes grouped. The projections between HOP and the aggregate, CTE definitions included, pass `$window_start` on. A rewrite of the built plan, because the builder addresses columns by label position and has built those projections before it sees the aggregate. |
+| Aggregate key | `qdb/plan/build.cpp` and `qdb/plan/passes/hop_windows.cpp`, at the end of `BuildPlan` | The builder makes a window start its input shows the first key, so `GROUP BY window_start` names it. The rewrite gives every other aggregate over windowed rows `$window_start` as its first key; a global aggregate becomes grouped. The projections between HOP and the aggregate, CTE definitions included, pass `$window_start` on. A rewrite of the built plan, because the builder addresses columns by label position and has built those projections before it sees the aggregate. |
 | Join refusals | `qdb/plan/passes/hop_windows.cpp`, in the same walk | HOP on both sides, or on the null-supplying side of an outer join. A plan property, so one check covers every route: `JOIN`, comma `FROM`, CTE self-joins and decorrelation. The walk is post-order, so the projections below an aggregate never see such a join. |
 
 | Pass | With HOP |
