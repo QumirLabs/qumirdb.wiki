@@ -7,6 +7,27 @@ Terms:
 
 ## Lane items and messages (sketch)
 
+**Owner decision (2026-12-25), replacing the variant sketch below.**
+
+| Part | Decision |
+|---|---|
+| Row set ABI header | `TColumn`, `TStringDictionary`, `TRowSet` and `Retain`/`Release` move out of `qdb/io/io.h` into a header of their own. |
+| `TRowSet` field order | `ColumnCount`, `RowCount` first, then `Columns` and the rest. This is an ABI change: the oz type in `qumirdb.oz` and a `KernelLibVersion` bump. Designated initializers must follow the new order. |
+| Lane slot | `union TSlot { TRowSet RowSet{}; TWatermark Watermark; }` with `struct TWatermark { int64_t Tag = -1; uint64_t Time = 0; }`. A watermark is `ColumnCount < 0`, read through the common initial sequence, which the standard allows. The slot is 64 bytes. It lives in the scheduler, not in the ABI header. |
+| `TSPSC` | Stores the slot raw, without `std::optional`. |
+| Check | `TInputPort::Fetch(TRowSet&)` throws on a watermark; `Fetch(TRowSet&, uint64_t&)` returns `WATERMARK`. |
+| Before stage 1 | Push/pop timing on x86 (hpz2). |
+
+Push/pop timing on the rpi5 (Cortex-A76, 64-byte lines), one thread, ns per item:
+
+| Slot | ns |
+|---|---|
+| `optional<TRowSet>`, 72 B (today) | 26.7–29.0 |
+| `optional<variant>`, 80 B | 30.5–33.5 |
+| raw `union TSlot`, 64 B | 20.9–22.6 |
+
+With two threads the runs are bimodal (85–124 ns) and decide nothing.
+
 Inside a node a lane queue holds row sets and watermarks in one order (stage 1):
 
 ```cpp
