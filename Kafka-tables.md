@@ -62,7 +62,7 @@ Terms:
 
 Rows go to the client as they come, over the chunked `/api/run` answers (#1212). The scan passes on what its inbox has without waiting for a full batch, and the result sink sends every row set it gets (`FullChunks` is off for results), so a filter over a stream adds little to the delay from the producer to the client.
 
-A join with a table delays the stream's rows: each hash shuffle on the stream keeps an open batch per output until it holds 16 Ki rows or 1 MiB, or its input ends, so a slow stream may not reach the client for minutes, and a stream that stops never does (#1221).
+A join with a table streams too. A hash shuffle whose input is a stream (`THashShuffleNode::StreamInput`, set from the plan's stream side) passes on its open batches whenever its input has no data. Shuffles of tables still wait for 16 Ki rows, 1 MiB or the end of their input (#1221, PR #1222).
 
 The mock brokers of the tests answer a fetch that waits for data only when `fetch.wait.max.ms` (500 ms) runs out, so there a row takes up to half a second; real brokers answer as soon as a message comes.
 
