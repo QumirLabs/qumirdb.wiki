@@ -28,6 +28,16 @@ Push/pop timing on the rpi5 (Cortex-A76, 64-byte lines), one thread, ns per item
 
 With two threads the runs are bimodal (85–124 ns) and decide nothing.
 
+The same harness on hpz2 (Ryzen AI Max Pro 385, Zen 5, g++ 15 -O2, 2026-12-25), ns per item:
+
+| Slot | one thread | two threads (cores 12, 14) |
+|---|---|---|
+| `optional<TRowSet>`, 72 B (today) | 4.7–5.0 | 40.0 |
+| `optional<variant>`, 80 B | 8.8–9.5 | 49.6–51.9 |
+| raw `union TSlot`, 64 B | 4.6–4.8 | 38.5–39.6 |
+
+On x86 the variant costs about twice as much per push/pop on one thread and +25–30% across cores, while the union slot is free or slightly faster.
+
 Inside a node a lane queue holds row sets and watermarks in one order (stage 1):
 
 ```cpp
