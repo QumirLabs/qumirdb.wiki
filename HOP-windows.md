@@ -38,7 +38,7 @@ Support grows step by step. Constructs not listed as supported are refused with 
    - HOP is lowered into `THopTask` lanes, one per input lane.
    - The SQL regression suite checks it against DuckDB, with references from equivalent `generate_series` queries that carry explicit window keys.
    - Merged as #1229 (dc2668fb, 2026-12-25); see "Task graph step" below.
-3. **Window names** (owner, 2026-12-25; after #1229; in review as #1233). The window columns belong to the HOP relation, as a table function in FROM does in PostgreSQL:
+3. **Window names** (owner, 2026-12-25; merged as #1233, c7c54330). The window columns belong to the HOP relation, as a table function in FROM does in PostgreSQL:
 
 | Case | Rule |
 |---|---|
