@@ -37,6 +37,8 @@ Terms:
 
 A client that does not read blocks the socket write, so no confirm goes back. The sink then stops at its window, and the graph waits behind it. qdbd holds at most the window's chunks, as text in the query actor. The compute slots stay taken while a client reads slowly.
 
+A part that waits `[http] write_timeout_ms` (default 60 s) for the client cancels the query, as a hang-up does: the router drops the write, and the body ends without its last chunk (PR #1218). The clock runs only while a write waits, so a query that sends nothing for a long time keeps running.
+
 The fetch is asked before the write, so the query always has a fetch to answer with its end. Every fetch gets an answer, and no `Ask` actor is left behind.
 
 A client that hangs up cancels the query in one of two ways:

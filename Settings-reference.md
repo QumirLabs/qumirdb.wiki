@@ -159,3 +159,11 @@ Read by qdbd only.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `threads` | `int, 1..64` | `3` | Loops of the thread pool (`TPoolActorSystem`) that runs the actors of qdbd, their sockets and the HTTP server. A data chunk is written on the loop of its node's socket and parsed on the loop of its inbound connection. The default is the thread budget of the former `net:io_threads=2`: one actor thread and two I/O threads. PR #837 made the pool the only engine of qdbd and removed `net:io_threads`. |
+
+### [http]
+
+Read by qdbd only.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `write_timeout_ms` | `int, min 0` | `60000` | How long a part of an answer may wait for its client to read it. Then the query is cancelled as on a hang-up, and the connection is closed without the last chunk ([Chunked results](Chunked-results)). The clock runs only while a write waits, not while the query computes. `0` means no limit. Added by PR #1218. |
