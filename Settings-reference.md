@@ -166,4 +166,4 @@ Read by qdbd only.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `write_timeout_ms` | `int, 0–86400000` | `60000` | How long a part of an answer may wait for its client to read it. Then the query is cancelled as on a hang-up, and the connection is closed without the last chunk ([Chunked results](Chunked-results)). The clock runs only while a write waits, not while the query computes. `0` means no limit; at most one day, since a longer deadline would overflow the clock. Added by PR #1218. |
+| `write_timeout_ms` | `int, 0–86400000` | `60000` | How long a chunk of an answer (at most 64 KiB of a part) may wait for its client to read it. Then the query is cancelled as on a hang-up, and the connection is closed without the last chunk ([Chunked results](Chunked-results)). The clock runs only while a write waits, not while the query computes. `0` means no limit; at most one day, since a longer deadline would overflow the clock. Added by PR #1218. |

@@ -9,7 +9,7 @@ Terms:
 
 | Case | Status and framing | Rule |
 |---|---|---|
-| Rows | 200, `Transfer-Encoding: chunked` | The headers go out when the first part is ready. Each part is one chunk. The last chunk carries the trailers. |
+| Rows | 200, `Transfer-Encoding: chunked` | The headers go out when the first part is ready. Each part goes out as chunks of at most 64 KiB. The last chunk carries the trailers. |
 | Empty answer | 200, chunked | The headers go out at the finish. The response is the last chunk with its trailers. |
 | `EXPLAIN` | 200, chunked | One chunk with the plan text, no timings and no trailers. |
 | Error before the first part (parse, plan, compile, no compute nodes, a cancel before any row) | 400, or 503 with no compute nodes; `Content-Length` | Unchanged. |
@@ -31,13 +31,13 @@ Terms:
 |---|---|---|
 | 1 | Router | `Ask<TExecuteQueryResponse>(TExecuteQuery)`. The reply is the first part, or the whole answer if it ends in that reply. |
 | 2 | Query actor | Formats each `TDataChunk` at once and sends the pending text, with `More = true` and `Seq` of its last chunk, to the client's pending fetch. It does not confirm the chunk. |
-| 3 | Router | For a part with `More`, first asks for the next part (`TFetchQueryResult`), then writes the part (`WriteBodyChunk`). After the write it sends `TDataConfirm{Seq}`. |
+| 3 | Router | For a part with `More`, first asks for the next part (`TFetchQueryResult`), then writes the part in chunks of at most 64 KiB (`WriteBodyChunk`). After the write it sends `TDataConfirm{Seq}`. |
 | 4 | Query actor | Forwards the confirm to the result sink, which may then send more. |
 | 5 | Query actor | At the finish, an error or a cancel, sends the last part (`More = false`, final `Timing`) and stops. If a fetch is still due because the client is writing a part, the actor stops the compute actors at once and answers that fetch next (`TAwaitFetch`). |
 
 A client that does not read blocks the socket write, so no confirm goes back. The sink then stops at its window, and the graph waits behind it. qdbd holds at most the window's chunks, as text in the query actor. The compute slots stay taken while a client reads slowly.
 
-A part that waits `[http] write_timeout_ms` (default 60 s) for the client cancels the query, as a hang-up does: the router drops the write, and the body ends without its last chunk (PR #1218). A part may already be partly on the wire. If the timeout hits while the headers are written, coroio still counts the response as complete and keeps the connection (resetius/coroio#334). The clock runs only while a write waits, so a query that sends nothing for a long time keeps running.
+A chunk (at most 64 KiB of a part) that waits `[http] write_timeout_ms` (default 60 s) for the client cancels the query, as a hang-up does: the router drops the write, and the body ends without its last chunk (PR #1218). Each chunk gets its own clock, so the timeout counts the client's progress, not the size of a part: with the default a client must take 64 KiB a minute. The chunk may already be partly on the wire. If the timeout hits while the headers are written, coroio still counts the response as complete and keeps the connection (resetius/coroio#334). The clock runs only while a write waits, so a query that sends nothing for a long time keeps running.
 
 The fetch is asked before the write, so the query always has a fetch to answer with its end. Every fetch gets an answer, and no `Ask` actor is left behind.
 
