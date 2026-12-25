@@ -40,6 +40,7 @@ The tables are generated from the schema (`qdb --help`); `scheduler:workers` def
 | `mode` | `single\|threaded` | `threaded` | Execution mode. |
 | `workers` | `int, min 1` | logical CPU count | Worker threads. |
 | `ready_queue_capacity` | `int, min 1` | `1024` | Capacity of the queue of ready tasks. |
+| `status_period_ms` | `int, min 1` | `1000` | Period in milliseconds of a compute actor's status message to its query actor; a query actor on another node that answers none of 10 in a row is lost, and the compute actor stops its graph. |
 
 ### [queue]
 
