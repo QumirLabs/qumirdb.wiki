@@ -46,9 +46,10 @@ Support grows step by step. Constructs not listed as supported are refused with 
 | `HOP(...)` without an alias | The relation is named `hop`: `hop.window_start`; the input columns keep their qualifiers. |
 | Unqualified `window_start` | Resolves when it is unambiguous, by the usual SQL rules. |
 | An input column named `window_start` or `window_end` | Refused: it would clash with the window column. |
-| Two HOPs without aliases | Refused, "specified more than once", as two `generate_series` are in PostgreSQL. With aliases `x`, `y`: `x.window_start`, `y.window_start`. |
+| Two HOPs without aliases | Refused, "HOP on both sides of a join is not supported", as two HOPs with aliases are. qdb accepts duplicate relation names in general (`FROM e JOIN d AS e`), so a table named `hop` next to an unaliased HOP is accepted. |
 | HOP over HOP | The inner window columns are input columns of the outer HOP; rename them in a subquery. |
 | `window_end` | `window_start + size`: a projection over HOP that `BuildPlan` drops when nothing reads it; above an aggregate, computed from the window start key. |
+| Aggregate over a subquery or CTE that selects the window columns | Needs `GROUP BY s.window_start` for now (#1235). |
 
 4. **Watermarks** (design, discussed with the owner on 2026-12-25; after step 3). Aggregates over a windowed stream close their windows by event time; see "Watermarks" below.
 
