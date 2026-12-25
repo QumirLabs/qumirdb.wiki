@@ -5,6 +5,53 @@ Terms:
 - At a scan, W = max(0, last time read).
 - HOP maps W to *W′*, a bound on `$window_start`: `W′ = offset + FirstWindowOf(W)·slide`, or 0 when W < offset. The aggregate closes the windows whose start < W′, which is the rule end ≤ W of HOP-windows without needing the size. W′ only rises and commutes with min. HOP sends at most one W′ per slide per lane.
 
+## Lane items and messages (sketch)
+
+Inside a node a lane queue holds row sets and watermarks in one order (stage 1):
+
+```cpp
+// qdb/scheduler/connections/local.cpp
+struct TWatermark { uint64_t Time; };
+using TLaneItem = std::variant<TRowSet, TWatermark>;   // 72 bytes; TRowSet alone is 64
+
+struct TConnectionLane {
+    TSPSC<TLaneItem> Queue;            // was TSPSC<TRowSet>
+    std::atomic<bool> Finished = false;
+    std::atomic<bool> Closed = false;
+};
+
+enum class EFetchResult { OK, NO_DATA, FINISHED, WATERMARK };
+```
+
+Example: two partition lanes into a gather.
+
+```
+lane 0 (partition 0): RowSet{ts 100..180}  W{180}  RowSet{ts 181..240}  W{240}
+lane 1 (partition 1): RowSet{ts  90..150}  W{150}
+gather: row sets as they come; W{150} = min(240, 150), sent once, only when the minimum rises
+```
+
+A task that never takes W keeps `Fetch(TRowSet&)`, which throws if a W reaches it (only stream paths carry W). A task that takes W calls `Fetch(TRowSet&, uint64_t& watermark)` and gets `WATERMARK`.
+
+Across nodes (stage 3), W is a message of its own that shares the chunk numbering, so the gap check and `TDataConfirm` work unchanged:
+
+```cpp
+// qdbd/messages.h
+struct TWatermarkMessage {
+    static constexpr NNet::NActors::TMessageId MessageId = 208;
+    uint64_t DstTaskId = 0;
+    uint64_t Seq = 0;    // the same numbering as TDataChunk::Seq of this DstTaskId
+    uint64_t Time = 0;
+};
+```
+
+```
+sender → receiver:  TDataChunk{Seq 7, 3 row sets}  TWatermarkMessage{Seq 8, Time 180}  TDataChunk{Seq 9, ...}
+receiver inbox:     TMPSCQueue<std::variant<TDataChunk, TWatermarkMessage>>, popped in Seq order
+```
+
+## Stages
+
 | Stage | Goal | Main parts | Kernel ABI | Lean model |
 |---|---|---|---|---|
 | 1. W on in-node lanes | A lane item is `std::variant<TRowSet, TWatermark>` in the same SPSC queue, so W keeps its order with the row sets. | `EFetchResult::WATERMARK`; `Fetch(TRowSet&)` throws on a W for tasks that never take one; `Fetch(TRowSet&, uint64_t&)` and `Push(TWatermark)`. Gather keeps the minimum over unfinished lanes and emits only when it rises; broadcast copies. A producer keeps one pending W (the latest wins) and pushes it before reading more; never drop, never overtake. Source, unary, runtime-filter, HOP (W′), shuffle (after `EmitOpenOutputs`, once per distinct connection and lane), relay. `TSourceCode::Watermark` stays null for every current source. TPC-H timing before and after. | No | Lanes, `Readable`, the `Execute`/`WantsInput` of the tasks; R in Bounds counts W items. |
