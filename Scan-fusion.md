@@ -70,7 +70,7 @@ q6 is `scan lineitem → filter(l_shipdate, l_discount, l_quantity) → project(
 
 ### Lowering
 
-`AddPipelineTasks` compiles the kernel and asks `FusableScan` (qdb/scheduler/lowering/plan_lowerer.cpp) whether the scan can be fused. That requires three things: each input lane of the pipeline is one scan lane, all inputs come over the same one-to-one connection, and the lane's record is a `TParquetScanNode` without a pipeline yet. A stream scan, such as a Kafka table in `qdbd`, is not fused (the rebase onto master adds this check): its lane stays a `TSourceTask`, which waits for rows (`ISource::Waiting`), and it has no windows to decode.
+`AddPipelineTasks` compiles the kernel and asks `FusableScan` (qdb/scheduler/lowering/plan_lowerer.cpp) whether the scan can be fused. That requires three things: each input lane of the pipeline is one scan lane, all inputs come over the same one-to-one connection, and the lane's record is a `TParquetScanNode` without a pipeline yet. A stream scan, such as a Kafka table in `qdbd`, fuses like any other. It has no windows, so its `NextWindowed` falls back to `Next`, and when it has no rows its `TKernelTask` returns WAITING (`ISource::Waiting`). The compute actor binds the scan's wake through `ScanTask` (qdb/scheduler/spec/graph_spec.h), which finds the `TSourceTask` on its own or inside `TKernelTask::Scan()`. This was added by the rebase onto master, at 72f4f75e.
 
 For each lane, `RunPipelineInScanLane` does four things:
 - it turns the scan's node record into a record of the pipeline stage, with the scan as the first entry of `FusedStages`;
