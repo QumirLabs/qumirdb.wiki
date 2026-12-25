@@ -12,7 +12,7 @@ Inside a node a lane queue holds row sets and watermarks in one order (stage 1):
 ```cpp
 // qdb/scheduler/connections/local.cpp
 struct TWatermark { uint64_t Time; };
-using TLaneItem = std::variant<TRowSet, TWatermark>;   // 72 bytes; TRowSet alone is 64
+using TLaneItem = std::variant<TRowSet, TWatermark>;   // 72 bytes; TSPSC slot (std::optional) 80, today 72
 
 struct TConnectionLane {
     TSPSC<TLaneItem> Queue;            // was TSPSC<TRowSet>
@@ -32,6 +32,16 @@ gather: row sets as they come; W{150} = min(240, 150), sent once, only when the 
 ```
 
 A task that never takes W keeps `Fetch(TRowSet&)`, which throws if a W reaches it (only stream paths carry W). A task that takes W calls `Fetch(TRowSet&, uint64_t& watermark)` and gets `WATERMARK`.
+
+Layout study (Fable, 2026-12-25; worklog in the orchestrator's scratch):
+- **Cost.** The variant costs +0.6 ns per lane item with one thread (M5 Pro, the real `TSPSC`); with two threads the difference is in the noise. That is about 2·10⁻⁶ of the work on a 2^18-row batch.
+- **Overlay alternative.** A 64-byte `TLaneItem` wrapper in connection.h, not kernel ABI. It is tagged by `ColumnCount == -1`, which no row set has. The time sits in `Private`, and a trap `Destroy` throws if a watermark is ever released as a row set. Fields are not reordered.
+- **Rejected:**
+  - a raw `TSPSC<TRowSet>` with a tag, because rewrapping paths such as the runtime-filter build, broadcast and spool silently lose the time;
+  - `RowCount == 0` as the tag, because `TRowSet{}` and empty batches are everywhere;
+  - the time over `Columns`;
+  - W through the execute entry, because the status space is full; flush stays entry 2.
+- **One central check.** `TInputPort::Fetch(TRowSet&)` throws on a watermark. Every task fetches through the port.
 
 Across nodes (stage 3), W is a message of its own that shares the chunk numbering, so the gap check and `TDataConfirm` work unchanged:
 
