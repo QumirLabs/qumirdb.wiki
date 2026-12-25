@@ -37,6 +37,7 @@ Support grows step by step. Constructs not listed as supported are refused with 
 2. **Task graph.**
    - HOP is lowered into `THopTask` lanes, one per input lane.
    - The SQL regression suite checks it against DuckDB, with references from equivalent `generate_series` queries that carry explicit window keys.
+   - In review: PR #1229; see "Task graph step" below.
 
 ## Optimizer step
 
@@ -55,13 +56,25 @@ Terms: *windowed* — the rows of HOP through filters, projections and joins wit
 | Statistics | Rows = input rows × size / slide; input column statistics stay; window columns have none. |
 | Join order, DPccp, flattening | HOP is a leaf relation. |
 | Runtime filters | Pass through HOP to the scan when the probe keys are input columns. |
-| Partitioning (lowering) | HOP keeps the hash partitioning of its input. Takes effect once step 2 gives HOP lanes. |
+| Partitioning (lowering) | HOP keeps the hash partitioning of its input. Takes effect with the HOP lanes of step 2. |
 | Limit pushdown, top sort, window top-K, late materialization | Nothing to move: sorts, limits and window functions over HOP are refused, and these passes stop at operators they do not know. |
 | CTE reuse | Generic: a windowed CTE has one reader, as a second reader would need a join with HOP on both sides, a set operation or a subquery. |
 
+## Task graph step
+
+| Part | Where | Rule |
+|---|---|---|
+| Lanes | `LowerHop`, `qdb/scheduler/lowering/plan_lowerer.cpp` | One `THopTask` per input lane over a one-to-one connection. The grid is absolute, so the lanes need no exchange and keep the hash partitioning of their input: an aggregate by the window and the input's keys reads them lane to lane. |
+| Time order | `THopTask` | Each batch is windowed on its own and must be sorted by time; nothing checks it. No sort is inserted (owner decision): rows out of order within a batch give an imprecise result. Scans of time-sorted files give sorted batches; shuffled lanes in general do not. |
+| Task rows | `THopOperator::TaskRowType` | The input columns, then `$window_start`. `$window_end` is in the plan type only: nothing can name it, so the tasks do not compute it. |
+| Columns | lowering | DictString inputs are decoded below HOP (fused with the scan, Scan-fusion); bool columns are refused. A scan that feeds HOP directly stays a plain scan lane: HOP is a host task, not a pipeline step. |
+| Graph spec | `THopNode` (`qdb/scheduler/spec/graph_spec.h`) with `THopPlanData` (`qdb/exec/plan_data.h`) | Time column, time type, layouts, slide, size, offset and the kernel index travel with the spec, so `qdbd` places HOP lanes on any node. |
+| Streams | — | HOP over a stream, with filters and projections only, lowers: a task keeps nothing across batches, so each batch's windows pass on at once. |
+| Browser | `bin/plan_export.cpp` | Refused: "HOP is only supported by the native runtime". |
+
 ## Streams
 
-A *stream* is an unbounded source: a table whose `ITable::IsStream()` is true, such as a Kafka topic in `qdbd` (Kafka-tables). Its rows never end, so nothing may wait for its end. Plan rules: PR #1211; lowering and execution come later.
+A *stream* is an unbounded source: a table whose `ITable::IsStream()` is true, such as a Kafka topic in `qdbd` (Kafka-tables). Its rows never end, so nothing may wait for its end. Plan rules: PR #1211; HOP over a stream lowers with step 2 (filters and projections only).
 
 `Windowing()` in `qdb/plan/passes/hop_windows.cpp` is the one bottom-up property for tables, streams and HOP windows. Terms: *table* — `None`, `Windowed` or `Aggregated` from above; *stream* — the rows of a stream through filters, projections and joins with a table (`Stream`); *windowed stream* — HOP over a stream, through the same operators (`WindowedStream`). Only HOP over it tells a windowed stream from a stream: HOP over a stream is allowed, HOP over HOP is not.
 
