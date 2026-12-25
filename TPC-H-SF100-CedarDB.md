@@ -129,13 +129,4 @@ Q22, country 29: 91123 customers in CedarDB, 91124 in DuckDB, QumirDB and CedarD
 The average itself is right. A strict comparison `column > (subquery)` or `column < (subquery)` in a scan of own storage
 loses the rows equal to the threshold rounded to the scale of the column: `>` when it rounds up (1.666… to 1.67), `<` when it
 rounds down (1.333… to 1.33). `>=`, `<=`, a literal threshold and `column - (subquery) > 0` gave right answers.
-It repeats in a new database with 16 rows:
-
-```sql
-create table a(v numeric(15,2));
-insert into a values (1.00), (2.00), (2.00);  -- avg(v) = 1.666...
-create table t as
-  select i as id, cast(1.60 + (i % 16) * 0.01 as numeric(15,2)) as v from generate_series(1, 16) g(i);
-select count(*) from t where v >  (select avg(v) from a);      -- 8, the right answer is 9
-select count(*) from t where v - (select avg(v) from a) > 0;   -- 9
-```
+It repeats in a new database with 16 rows: [CedarDB: strict comparison with an aggregate loses rows](CedarDB-Q22-rounding-bug).
