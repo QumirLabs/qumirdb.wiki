@@ -129,18 +129,20 @@ Assumption (owner): event time does not decrease within a Kafka partition. A str
 | Plan part | W of its output | Rule |
 |---|---|---|
 | Time column | — | The planner traces HOP's time argument down through filters, projections (a plain column or a rename) and the probe side of joins to a column of a stream scan, which becomes the scan's event-time column. If the trace fails (an expression, a build-side or table column, a table source), there is no W, and an aggregate over the windowed stream stays refused. |
-| Stream scan lane (one partition) | The event time of the last row read. | One compare per row checks the assumption. A smaller time breaks it; see the open questions. |
-| Filter, projection, HOP, join probe (pipeline steps) | The W of the input, unchanged. | A batch filtered down to no rows still carries its W. |
+| Stream scan lane (one partition) | The event time of the last row read. | One compare per row checks the assumption. A smaller time fails the query with the topic, partition, offset and both times (owner). |
+| Filter, projection, HOP, join probe (pipeline steps) | The W of the input, unchanged. | A filter that drops every row of a batch still passes W on. |
 | Join build side | — | A table: it ends, and has no W. |
 | Hash shuffle receiver, gather, merge of lanes | The minimum over the senders' latest W. | A sender that has sent nothing holds the minimum at −∞. |
 | Partial aggregate (before a shuffle) | The W of the input. | First it sends the partial groups of the windows that W closes, then W. |
 | Final aggregate | — | It sends the groups of every window that W closes and frees them; the answer streams them to the client (chunked HTTP, #1212). The window start is the first key, so one hash table per open window lets it free a window whole, without deletes (the hash tables do not delete). The kernel API needs a flush call for this. |
 
+Decided (owner, 2026-12-25):
+- **W travels as a message of its own** on every connection, in order with the batches; across nodes too. Batches do not carry it.
+- **A row that breaks the assumption fails the query** (see the scan lane above).
+
 Open questions:
-1. **How W travels.** Either as a field of every batch, where a lane with no new rows sends an empty batch, or as a separate message. Across nodes it goes in the data chunk header.
-2. **A partition that is silent** holds every merge behind it. The options:
+1. **A partition that is silent** holds every merge behind it. The options:
    - wait, which is exact and the first step;
    - an idle timeout that leaves it out of the minimum until its next row;
    - a bound from the wall clock, `W = now − lag`, which needs times close to the wall clock.
-3. **A row that breaks the assumption** (a smaller time in its partition). Either drop it, count it and log it once per partition, or fail the query with the topic, partition and offset.
-4. **Time order within HOP's batches** is a separate issue. Partition lanes give sorted batches, but HOP above a shuffle sees batches of mixed senders (Task graph step, "Time order"). Watermarks do not fix that.
+2. **Time order within HOP's batches** is a separate issue. Partition lanes give sorted batches, but HOP above a shuffle sees batches of mixed senders (Task graph step, "Time order"). Watermarks do not fix that.
