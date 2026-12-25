@@ -14,7 +14,7 @@ Terms:
 | `EXPLAIN` | 200, chunked | One chunk with the plan text, no timings and no trailers. |
 | Error before the first part (parse, plan, compile, no compute nodes, a cancel before any row) | 400, or 503 with no compute nodes; `Content-Length` | Unchanged. |
 | Error after the headers (a compute error, a cancel mid-stream) | 200 headers already sent | The error text is the last data chunk. The body has no last chunk, and the server closes the connection. curl exits with 18 ("transfer closed with outstanding read data remaining"); Python `http.client` raises `IncompleteRead`. |
-| HTTP/1.0 request | 200, no `Transfer-Encoding` (RFC 9112, section 6.1); the body ends when the connection closes | The parts are written as they are. There are no trailers, so no `X-Qdb-Rows` and `X-Qdb-Execute-Seconds`. A late error appends its text before the close, and the client cannot tell this from a complete answer. |
+| HTTP/1.0 request | 200, no `Transfer-Encoding` (RFC 9112, section 6.1); the body ends when the connection closes | The parts are written as they are. There are no trailers, so no `X-Qdb-Rows` and `X-Qdb-Execute-Seconds`. A late error appends its text before the close, and the client cannot tell this from a complete answer. Neither can it tell an answer cut by the write timeout, which may end mid-row. |
 
 ## Timings
 
@@ -37,7 +37,7 @@ Terms:
 
 A client that does not read blocks the socket write, so no confirm goes back. The sink then stops at its window, and the graph waits behind it. qdbd holds at most the window's chunks, as text in the query actor. The compute slots stay taken while a client reads slowly.
 
-A part that waits `[http] write_timeout_ms` (default 60 s) for the client cancels the query, as a hang-up does: the router drops the write, and the body ends without its last chunk (PR #1218). The clock runs only while a write waits, so a query that sends nothing for a long time keeps running.
+A part that waits `[http] write_timeout_ms` (default 60 s) for the client cancels the query, as a hang-up does: the router drops the write, and the body ends without its last chunk (PR #1218). A part may already be partly on the wire. If the timeout hits while the headers are written, coroio still counts the response as complete and keeps the connection (resetius/coroio#334). The clock runs only while a write waits, so a query that sends nothing for a long time keeps running.
 
 The fetch is asked before the write, so the query always has a fetch to answer with its end. Every fetch gets an answer, and no `Ask` actor is left behind.
 
