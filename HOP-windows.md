@@ -20,7 +20,7 @@ Support grows step by step. Constructs not listed as supported are refused with 
 | Subqueries over HOP: scalar, `IN`, `EXISTS`, correlated | Not supported. | — |
 | Aggregate over a windowed aggregate; `GROUPING SETS`, `ROLLUP`, `CUBE` | Not supported. | — |
 | HOP over a windowed relation | Not supported. | — |
-| Naming the window in SQL | Not possible: `$window_start` has no label. | Visible names (open question), with `$window_end`. |
+| Naming the window in SQL | Not possible: `$window_start` has no label. | Step 3: `window_start` / `window_end` of the HOP relation. |
 
 ## Steps
 
@@ -38,6 +38,19 @@ Support grows step by step. Constructs not listed as supported are refused with 
    - HOP is lowered into `THopTask` lanes, one per input lane.
    - The SQL regression suite checks it against DuckDB, with references from equivalent `generate_series` queries that carry explicit window keys.
    - In review: PR #1229; see "Task graph step" below.
+3. **Window names** (owner, 2026-12-25; after #1229). The window columns belong to the HOP relation, as a table function in FROM does in PostgreSQL:
+
+| Case | Rule |
+|---|---|
+| `HOP(...) AS h` | `h.window_start`, `h.window_end`; the input columns are `h.<col>` already (#1170). |
+| `HOP(...)` without an alias | The relation is named `hop`: `hop.window_start`; the input columns keep their qualifiers. |
+| Unqualified `window_start` | Resolves when it is unambiguous, by the usual SQL rules. |
+| An input column named `window_start` or `window_end` | Refused: it would clash with the window column. |
+| Two HOPs without aliases | Refused, "specified more than once", as two `generate_series` are in PostgreSQL. With aliases `x`, `y`: `x.window_start`, `y.window_start`. |
+| HOP over HOP | The inner window columns are input columns of the outer HOP; rename them in a subquery. |
+| `window_end` | `window_start + size`. |
+
+   The aggregate still groups by the window start first (#1208); `GROUP BY window_start` names the same key. The table-function form, not `GROUP BY HOP(...)`, follows Begoli et al., "One SQL to Rule Them All", SIGMOD 2019, [doi:10.1145/3299869.3314040](https://doi.org/10.1145/3299869.3314040).
 
 ## Optimizer step
 
