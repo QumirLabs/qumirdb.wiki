@@ -20,7 +20,7 @@ Support grows step by step. Constructs not listed as supported are refused with 
 | Subqueries over HOP: scalar, `IN`, `EXISTS`, correlated | Not supported. | — |
 | Aggregate over a windowed aggregate; `GROUPING SETS`, `ROLLUP`, `CUBE` | Not supported. | — |
 | HOP over a windowed relation | Not supported. | — |
-| Naming `$window_start` / `$window_end` in SQL | Not possible: the columns have no label. | Visible names (open question). |
+| Naming the window in SQL | Not possible: `$window_start` has no label. | Visible names (open question), with `$window_end`. |
 
 ## Steps
 
