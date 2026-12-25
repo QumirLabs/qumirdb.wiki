@@ -117,6 +117,8 @@ Open for stream lowering:
 
 ## Watermarks (step 4, design)
 
+Implementation stages: [Watermarks plan](Watermarks-plan) (proposal).
+
 An aggregate over a stream never finishes, so it must know when a window is complete: then it sends the window's rows and frees its groups. A watermark says this, as in the Dataflow model (above) and Akidau et al., "Watermarks in Stream Processing Systems", PVLDB 14(12), 2021, [doi:10.14778/3476311.3476389](https://doi.org/10.14778/3476311.3476389).
 
 Terms:
