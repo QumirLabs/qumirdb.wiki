@@ -1,4 +1,4 @@
-`HOP(input, time, slide, size [, offset])` repeats every input row once per window that holds it. Window n covers `[offset + n·slide, offset + n·slide + size)`, n ≥ 0. The grid is absolute, so every batch and every lane agree on it. The window columns `$window_start` and `$window_end` have no label: SQL cannot name them, and `*` skips them.
+`HOP(input, time, slide, size [, offset])` repeats every input row once per window that holds it. Window n covers `[offset + n·slide, offset + n·slide + size)`, n ≥ 0. The grid is absolute, so every batch and every lane agree on it. The window column `$window_start` has no label: SQL cannot name it, and `*` skips it. `$window_end = start + size` will be added together with window names visible in SQL.
 
 Merged so far: the parser (#1165), the plan operator with typing and column qualification (#1170), the kernel and the scheduler task (#1207).
 
@@ -66,7 +66,7 @@ Terms: *windowed* — the rows of HOP through filters, projections and joins wit
 |---|---|---|
 | Lanes | `LowerHop`, `qdb/scheduler/lowering/plan_lowerer.cpp` | One `THopTask` per input lane over a one-to-one connection. The grid is absolute, so the lanes need no exchange and keep the hash partitioning of their input: an aggregate by the window and the input's keys reads them lane to lane. |
 | Time order | `THopTask` | Each batch is windowed on its own and must be sorted by time; nothing checks it. No sort is inserted (owner decision): rows out of order within a batch give an imprecise result. Scans of time-sorted files give sorted batches; shuffled lanes in general do not. |
-| Task rows | `THopOperator::TaskRowType` | The input columns, then `$window_start`. `$window_end` is in the plan type only: nothing can name it, so the tasks do not compute it. |
+| Task rows | `THopOperator::TaskRowType` | The lowered input columns, then `$window_start`. A pipeline below HOP drops the columns only its own steps read, so the task rows may be narrower than the plan type. |
 | Columns | lowering | DictString inputs are decoded below HOP (fused with the scan, Scan-fusion); bool columns are refused. A scan that feeds HOP directly stays a plain scan lane: HOP is a host task, not a pipeline step. |
 | Graph spec | `THopNode` (`qdb/scheduler/spec/graph_spec.h`) with `THopPlanData` (`qdb/exec/plan_data.h`) | Time column, time type, layouts, slide, size, offset and the kernel index travel with the spec, so `qdbd` places HOP lanes on any node. |
 | Streams | — | HOP over a stream, with filters and projections only, lowers: a task keeps nothing across batches, so each batch's windows pass on at once. |
