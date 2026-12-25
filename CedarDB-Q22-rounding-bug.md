@@ -1,7 +1,7 @@
 # CedarDB: strict comparison with an aggregate loses rows (TPC-H Q22)
 
 A wrong result found on 2026-12-25 during [TPC-H SF100: CedarDB, DuckDB and QumirDB](TPC-H-SF100-CedarDB).
-This page keeps everything needed to report it. Status: not reported yet.
+This page keeps everything needed to report it. Reported on 2026-12-25: https://github.com/cedardb/issues/issues/86.
 
 `column > (select avg(...))` and `column < (select avg(...))` compare with the average rounded to the scale of the column.
 Rows equal to the rounded value are lost.
