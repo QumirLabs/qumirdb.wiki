@@ -50,6 +50,8 @@ Support grows step by step. Constructs not listed as supported are refused with 
 | HOP over HOP | The inner window columns are input columns of the outer HOP; rename them in a subquery. |
 | `window_end` | `window_start + size`. |
 
+4. **Watermarks** (design, discussed with the owner on 2026-12-25; after step 3). Aggregates over a windowed stream close their windows by event time; see "Watermarks" below.
+
    The aggregate still groups by the window start first (#1208); `GROUP BY window_start` names the same key. The table-function form, not `GROUP BY HOP(...)`, follows Begoli et al., "One SQL to Rule Them All", SIGMOD 2019, [doi:10.1145/3299869.3314040](https://doi.org/10.1145/3299869.3314040).
 
 ## Optimizer step
@@ -112,3 +114,33 @@ A *stream* is an unbounded source: a table whose `ITable::IsStream()` is true, s
 Open for stream lowering:
 - Mark joins keep the automatic build side.
 - `Windowing()` sees through `TCteRef` but not `TCteConsumer`. No query needs it yet: a CTE is materialized only with two references, and two references to a stream always meet in a refused join, set operation or subquery.
+
+## Watermarks (step 4, design)
+
+An aggregate over a stream never finishes, so it must know when a window is complete: then it sends the window's rows and frees its groups. A watermark says this, as in the Dataflow model (above) and Akidau et al., "Watermarks in Stream Processing Systems", PVLDB 14(12), 2021, [doi:10.14778/3476311.3476389](https://doi.org/10.14778/3476311.3476389).
+
+Terms:
+- *Event time*: the time argument of HOP, traced down to a column of a stream source.
+- *W of a lane*: a lower bound on the event time of the rows the lane has not yet sent; −∞ before its first row.
+- A window `[s, s + size)` is *closed* on a lane when `s + size ≤ W`.
+
+Assumption (owner): event time does not decrease within a Kafka partition. A stream scan has one lane per partition and never mixes partitions in a batch (Kafka-tables), so the last time a lane read is its W. With FIFO connections no row is ever late: a sender's W is at most its later rows, and a merge takes the minimum.
+
+| Plan part | W of its output | Rule |
+|---|---|---|
+| Time column | — | The planner traces HOP's time argument down through filters, projections (a plain column or a rename) and the probe side of joins to a column of a stream scan, which becomes the scan's event-time column. If the trace fails (an expression, a build-side or table column, a table source), there is no W, and an aggregate over the windowed stream stays refused. |
+| Stream scan lane (one partition) | The event time of the last row read. | One compare per row checks the assumption. A smaller time breaks it; see the open questions. |
+| Filter, projection, HOP, join probe (pipeline steps) | The W of the input, unchanged. | A batch filtered down to no rows still carries its W. |
+| Join build side | — | A table: it ends, and has no W. |
+| Hash shuffle receiver, gather, merge of lanes | The minimum over the senders' latest W. | A sender that has sent nothing holds the minimum at −∞. |
+| Partial aggregate (before a shuffle) | The W of the input. | First it sends the partial groups of the windows that W closes, then W. |
+| Final aggregate | — | It sends the groups of every window that W closes and frees them; the answer streams them to the client (chunked HTTP, #1212). The window start is the first key, so one hash table per open window lets it free a window whole, without deletes (the hash tables do not delete). The kernel API needs a flush call for this. |
+
+Open questions:
+1. **How W travels.** Either as a field of every batch, where a lane with no new rows sends an empty batch, or as a separate message. Across nodes it goes in the data chunk header.
+2. **A partition that is silent** holds every merge behind it. The options:
+   - wait, which is exact and the first step;
+   - an idle timeout that leaves it out of the minimum until its next row;
+   - a bound from the wall clock, `W = now − lag`, which needs times close to the wall clock.
+3. **A row that breaks the assumption** (a smaller time in its partition). Either drop it, count it and log it once per partition, or fail the query with the topic, partition and offset.
+4. **Time order within HOP's batches** is a separate issue. Partition lanes give sorted batches, but HOP above a shuffle sees batches of mixed senders (Task graph step, "Time order"). Watermarks do not fix that.
