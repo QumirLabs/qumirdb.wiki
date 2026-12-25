@@ -1,4 +1,4 @@
-Implementation plan for event-time watermarks (HOP-windows, step 4). **Proposal, awaiting the owner's approval** (2026-12-25). The plan was read against master dc2668fb. Each stage is one PR, merged before the next stage starts (no stacked PRs). In-development docs stay on this wiki and in HOP-windows; docs/arch changes only when the feature ships.
+Implementation plan for event-time watermarks (HOP-windows, step 4). **Approved by the owner** (2026-12-25). Status: stage 1a (the row set ABI header, the `TRowSet` field order, raw `TSPSC` slots) is PR #1238, in review; stage 1b follows it. The plan was read against master dc2668fb. Each stage is one PR, merged before the next stage starts (no stacked PRs). In-development docs stay on this wiki and in HOP-windows; docs/arch changes only when the feature ships.
 
 Terms:
 - *W*: a uint64 on HOP's time order. W > 0 means every later row on the lane has an event time ≥ W; W = 0 means −∞.
