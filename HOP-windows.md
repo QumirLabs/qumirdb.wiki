@@ -50,6 +50,7 @@ Support grows step by step. Constructs not listed as supported are refused with 
 | HOP over HOP | The inner window columns are input columns of the outer HOP; rename them in a subquery. |
 | `window_end` | `window_start + size`: a projection over HOP that `BuildPlan` drops when nothing reads it; above an aggregate, computed from the window start key. |
 | Aggregate over a subquery or CTE that selects the window columns | Needs `GROUP BY s.window_start` for now (#1235). |
+| Internal window column `$window_start` | Its name starts with the byte U+0001, which SQL cannot write (#1237, fixes #1234): a user column named `$window_start` is a different column. EXPLAIN prints the byte as `$`. Every other internal column follows the same scheme (`qdb/plan/internal_names.h`). |
 
 4. **Watermarks** (design, discussed with the owner on 2026-12-25; after step 3). Aggregates over a windowed stream close their windows by event time; see "Watermarks" below.
 
