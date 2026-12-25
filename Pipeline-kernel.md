@@ -228,7 +228,7 @@ the null mask.
 | Buffers | project data, masks and offsets; filter selection | allocated with `qdb_alloc`, not zeroed ([#996](https://github.com/QumirLabs/qumirdb/issues/996)) |
 | Readers | hashes, key comparisons, outputs | read selected rows only |
 
-- The rule is written at `TRowSet::Selection` in `qdb/io/io.h`.
+- The rule is written at `TRowSet::Selection` in `qdb/io/rowset.h`.
 - Audited consumers, which already read only selected rows: aggregates, joins, the hash shuffle,
   the runtime filter, sort, window functions, late materialization, the text sink and the browser
   export.
@@ -261,7 +261,7 @@ Terms: `Offsets[0]` is the first offset of a string column. The string of row `r
 
 | Construct | Variants | Rule |
 |---|---|---|
-| Batch that crosses a task boundary | every output batch of a task | `Offsets[0] == 0` (stated at `TColumn` in `qdb/io/io.h`). Host code reads `Data + Offsets[r]`: the hash shuffle (`AppendRows`), sort (`StringAt` and its gather), qdbd serialization (`WriteStrings`). |
+| Batch that crosses a task boundary | every output batch of a task | `Offsets[0] == 0` (stated at `TColumn` in `qdb/io/rowset.h`). Host code reads `Data + Offsets[r]`: the hash shuffle (`AppendRows`), sort (`StringAt` and its gather), qdbd serialization (`WriteStrings`). |
 | Window inside a task | `qdb_pipeline_slice` | `Offsets` moves by `start` entries and `Data` by `Offsets[start] - Offsets[0]`, so `Offsets[0] != 0`. Kernels subtract `Offsets[0]`; the text sink and the Parquet source do too. |
 | Pass-through from the middle of a batch | a partial aggregate that switches mid-batch | the only slice that leaves its task. `qdb_pipeline_rebase_strings` gives each string column (4- or 8-byte offsets) new offsets that start at 0, owned by the output; `Data` stays. |
 | Other columns of a slice | fixed width, bitmap, null mask, selection, hash | data moves by `start × width`; bitmaps and masks move by whole bytes plus a bit offset (`DataBitOffset`, `MaskBitOffset`); the selection and hash pointers move by `start` |
