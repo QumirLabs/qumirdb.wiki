@@ -1,6 +1,6 @@
 # Scan fusion and windowed scans
 
-In review: [#1206](https://github.com/QumirLabs/qumirdb/pull/1206), which closes #1203. Source references are to its head before the rebase, `4b9c4832`, against its base `c6aea912`. The page extends [[Pipeline kernel|Pipeline-kernel]].
+Merged as [#1206](https://github.com/QumirLabs/qumirdb/pull/1206) (848387fe, 2026-12-25), which closes #1203. Source references are to its head before the rebase, `4b9c4832`, against its base `c6aea912`. The page extends [[Pipeline kernel|Pipeline-kernel]].
 
 **The change in one paragraph.** A Parquet scan lane that a pipeline reads one-to-one now runs inside that pipeline's task. This is scan fusion. Before it, the scan was its own task: it decoded a whole batch of 2^18 rows into memory and queued it, and the pipeline read the batch back later, window by window. Now the scan hands the pipeline a batch without decoded columns, and decodes it one cache-sized window at a time. Each window is decoded right before the pipeline's steps and sink consume it, and into the same blocks the previous window used. A decoded column therefore stays in the core's L2 cache instead of making a round trip to DRAM. The batch is still the unit of scheduling, allocation, dictionaries and morsel accounting. Only decoding and pipeline execution move to windows inside it. On hpz2 at 16 workers, TPC-H SF100 got 12.3% faster, and its DRAM fills fell from 1601 GB to 1146 GB; DuckDB 2.0.1 needs 693 GB.
 
