@@ -8,7 +8,7 @@ Welcome to the qumirdb wiki!
 - [TPC-H decimal data (SF1, SF10)](TPC-H-decimal-data) — the `DECIMAL(15,2)` Parquet variant under `~/Projects/tpch/decimal`, how it was made, and the DuckDB references for it.
 - [New decorrelation pipeline (in development)](Decorrelation-pipeline) — the new builder in `qdb/plan/build/`, dependent joins and outer references, `--optimizer:decorrelation=new`, status and next steps.
 - [HOP windows (in development)](HOP-windows) — `HOP(input, time, slide, size [, offset])`: what is merged, the per-window semantics (the window is the first key of an aggregate), what is refused for now, and the two PR steps.
-- [Kafka tables (in development)](Kafka-tables) — a topic as a `qdbd` table: the `.kafka` file, the `raw` codec, what PR 1 (#1210) plans and what waits for the Kafka actor.
+- [Kafka tables (in development)](Kafka-tables) — a topic as a `qdbd` table: the `.kafka` file, the `raw` codec, the Kafka actor, and reads without an end.
 - [Chunked results (in development)](Chunked-results) — `qdbd` streams `/api/run` answers as HTTP chunks with backpressure; timing headers and trailers, and errors after the headers (PR #1212).
 - [Float32 engine plan](Float32-engine-plan) — REAL (Parquet FLOAT) as a 4-byte `f32` through the engine: SQL rules now and after (PostgreSQL, with DuckDB differences), and six PR stages.
 - [Window functions: parallelism inside a partition (in development)](Window-parallelism) — issue #324: when the hash scheme by `PARTITION BY` is enough, the range scheme with sampled splitters and carries, what crosses a range boundary per function, and the PR stages.
