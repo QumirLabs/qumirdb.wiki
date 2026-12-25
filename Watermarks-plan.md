@@ -38,6 +38,16 @@ The same harness on hpz2 (Ryzen AI Max Pro 385, Zen 5, g++ 15 -O2, 2026-12-25), 
 
 On x86 the variant costs about twice as much per push/pop on one thread and +25–30% across cores, while the union slot is free or slightly faster.
 
+Queue layout on hpz2, two threads, capacity 4, three process runs, median ns per item:
+
+| Layout | ns |
+|---|---|
+| today: `vector<optional<TRowSet>>`, `Head_` and `Tail_` adjacent | 46.5–47.1 |
+| raw 64 B, `Head_` and `Tail_` on separate lines, buffer at a line start | 40.4–41.2 (−13%) |
+| the same, buffer at +16 (as malloc gives) | 43.0–44.0 (−7%) |
+
+On x86 the buffer must be line-aligned too. On the rpi5 the runs are bimodal per process for every layout.
+
 Inside a node a lane queue holds row sets and watermarks in one order (stage 1):
 
 ```cpp
