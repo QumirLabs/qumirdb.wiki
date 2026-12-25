@@ -13,7 +13,7 @@ Terms:
 |---|---|
 | Row set ABI header | `TColumn`, `TStringDictionary`, `TRowSet` and `Retain`/`Release` move out of `qdb/io/io.h` into a header of their own. |
 | `TRowSet` field order | `ColumnCount`, `RowCount` first, then `Columns` and the rest. This is an ABI change: the oz type in `qumirdb.oz` and a `KernelLibVersion` bump. Designated initializers must follow the new order. |
-| Lane slot | `union TSlot { TRowSet RowSet{}; TWatermark Watermark; }` with `struct TWatermark { int64_t Tag = -1; uint64_t Time = 0; }`. A watermark is `ColumnCount < 0`, read through the common initial sequence, which the standard allows. The slot is 64 bytes. It lives in the scheduler, not in the ABI header. |
+| Lane slot | `union TSlot { TRowSet RowSet{}; TWatermark Watermark; }` with `struct TWatermark { int64_t Tag = -1; uint64_t Time = 0; }`. A watermark is `ColumnCount < 0`, read through the common initial sequence, which the standard allows. The slot is 64 bytes. The lane slot is a union in the scheduler (`qdb/scheduler/slot.h`), not in the ABI header. `connection.h` keeps `io_fwd.h`, and only the files that use the slot include `slot.h`. |
 | `TSPSC` | Stores the slot raw, without `std::optional`. |
 | Check | `TInputPort::Fetch(TRowSet&)` throws on a watermark; `Fetch(TRowSet&, uint64_t&)` returns `WATERMARK`. |
 | Before stage 1 | Push/pop timing on x86 (hpz2). |
