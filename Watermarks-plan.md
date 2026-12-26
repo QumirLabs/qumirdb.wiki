@@ -119,3 +119,43 @@ Proposed choices (each needs the owner's OK):
 - **A cancel, disconnect or write timeout drops open windows.** An error after some windows were sent ends the answer the way #1212 ends any failure.
 - **Silent partitions wait** (decided). EXPLAIN ANALYZE shows each lane's W, so a stuck query shows which partition holds it.
 - **Invariants are `std::logic_error`:** a decreasing lane W, and a late row at the aggregate. User data errors are `NQumir::TError`.
+
+## How a watermark passes a kernel
+
+A W on port p promises that every later row of p has an event time at or after `bound`. It says nothing about the rows the kernel already holds. So a kernel's flush answers one question: can a row with an earlier time still come out of it?
+
+| Answer | Meaning | What `TKernelTask` does |
+|---|---|---|
+| `Output` | The kernel emits rows that come before the bound. | Pushes them, then calls flush again with the same bound. |
+| `Passed` | The bound holds for the output too. | Sends W after the output that was pending before it (`TPendingWatermark`), so W never overtakes a batch. |
+| `Held` | Rows the kernel holds may still come out with earlier times. | Keeps the bound of that port and retries flush after each execute that asks for input. Drops the bound when the port ends. |
+| `Taken` | The kernel keeps the bound for itself (the windowed sink of stage 4). | Nothing. |
+
+| Stage | W arrives on | Answer | Why |
+|---|---|---|---|
+| Pipeline without a sink | its input | `Passed` | Flush runs only between batches, and the steps keep no rows. |
+| Pipeline with a sink | its input | the sink's flush | The plain and partial aggregate sinks fail. The windowed sink comes in stage 4. |
+| Hash join | the probe, after the build ended | `Passed` | Every pair to come reads a new probe row, whose time is at or after the bound. |
+| Hash join | either side, in the symmetric phase | `Held` | A stored row may still pair with any row to come. When one side ends, its held W is dropped, and the other side's W passes at the next need-input. |
+| Hash join | the declared build side | fails | A stream on the build side never ends, so the join would never probe. |
+| Row join | the probe | `Held` while probe batches wait for the table, then `Passed` | Those batches still make pairs with earlier times. |
+| Row join | `BuildPort` | fails | As in the hash join. |
+| Cross join | the streamed input | `Passed` | The buffered input has ended before the streamed one is read. |
+| Cross join | the buffered input | fails | As in the hash join. |
+| Sort, window, sum_runs, grouping sets | any | fails | They are blocking stages, and a stream plan must not contain them. |
+| Fused scan lane | the source | the pipeline's answer | The task takes the source's W before it reads the next batch, that is after the last window of the previous one. It also takes it while the source waits. |
+
+A build-side W is never passed on, because the output's event time comes from the probe row of each pair. A W of the build side bounds the table's times, not the output's, and passing it would close windows by the wrong clock. Once the build has ended, none of its rows will ever come again, which says more than any W.
+
+### Not supported
+
+| Case | What happens | Where it is handled |
+|---|---|---|
+| A join of two streams | The symmetric phase holds both sides' W forever. Windows above the join never close, and there is no error. | Stage 6 refuses it. |
+| Event time from the build side of a join | The kernel does not know which column HOP reads, and it passes the probe's W. That W is wrong for a build-side time. | Stage 6 traces the time only through the probe side. |
+| OUTER, SEMI or ANTI join without a declared build side | It never streams the probe, and it holds every W until the probe ends. | Stage 6 declares the table as the build side. |
+| RIGHT and FULL join | Unmatched build rows come out at the probe's end, after the W has passed, with a NULL time. | Stage 6 accounts for it. |
+| Sort, window functions, sum_runs, grouping sets, and the plain and partial aggregates | They fail on a W. | The windowed aggregate comes in stage 4; the partial phase in stage 7 (optional). |
+| W across nodes | Only in-node lanes carry a W. | Stage 3. |
+| The browser runtime | It exports the flush entries but never calls them. | No browser source has watermarks. |
+| Production sources | None reports a W yet, so only the tests run this code. | Stage 5 (Kafka event time). |
