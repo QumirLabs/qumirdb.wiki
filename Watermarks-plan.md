@@ -3,7 +3,7 @@ Implementation plan for event-time watermarks (HOP-windows, step 4). **Approved 
 Terms:
 - *W*: a uint64 on HOP's time order. W > 0 means every later row on the lane has an event time ≥ W; W = 0 means −∞.
 - At a scan, W = max(0, last time read).
-- HOP maps W to *W′*, a bound on `$window_start`: `W′ = offset + FirstWindowOf(W)·slide`, or 0 when W < offset. The aggregate closes the windows whose start < W′, which is the rule end ≤ W of HOP-windows without needing the size. W′ only rises and commutes with min. HOP sends at most one W′ per slide per lane.
+- HOP maps W to *W′*, a bound on the window grid: every later row belongs to windows that start at or after W′ (and, since window_start ≤ time, has time ≥ W′). It is not a bound on an output column: HOP may output neither `$window_start` nor the time column (#1243). `W′ = offset + FirstWindowOf(W)·slide`, or 0 when W < offset. The aggregate closes the windows whose start < W′, which is the rule end ≤ W of HOP-windows without needing the size. W′ only rises and commutes with min. HOP sends at most one W′ per slide per lane.
 
 ## Lane items and messages (sketch)
 
