@@ -119,7 +119,7 @@ Open for stream lowering:
 
 ## Watermarks (step 4, design)
 
-Implementation stages: [Watermarks plan](Watermarks-plan) (proposal).
+Implementation stages: [Watermarks plan](Watermarks-plan). Stage 1, watermarks in the scheduler lanes, merged as #1238 and #1245; no source reports a watermark yet.
 
 An aggregate over a stream never finishes, so it must know when a window is complete: then it sends the window's rows and frees its groups. A watermark says this, as in the Dataflow model (above) and Akidau et al., "Watermarks in Stream Processing Systems", PVLDB 14(12), 2021, [doi:10.14778/3476311.3476389](https://doi.org/10.14778/3476311.3476389).
 
