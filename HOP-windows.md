@@ -82,7 +82,7 @@ Terms: *windowed* — the rows of HOP through filters, projections and joins wit
 | Part | Where | Rule |
 |---|---|---|
 | Lanes | `LowerHop`, `qdb/scheduler/lowering/plan_lowerer.cpp` | One `THopTask` per input lane over a one-to-one connection. The grid is absolute, so the lanes need no exchange and keep the hash partitioning of their input: an aggregate by the window and the input's keys reads them lane to lane. |
-| Time order | `THopTask` | Each batch is windowed on its own and must be sorted by time; nothing checks it. No sort is inserted (owner decision): rows out of order within a batch give an imprecise result. Scans of time-sorted files give sorted batches; shuffled lanes in general do not. |
+| Time order | `THopTask` | Each batch is windowed on its own and must be sorted by time; nothing checks it. No sort is inserted (owner decision): rows out of order within a batch give an imprecise result. Scans of time-sorted files give sorted batches. A shuffle output batch holds rows of one sender, possibly from several of its input batches, so it is sorted when that sender's lane is sorted across batches. |
 | Task rows | `THopOperator::TaskRowType` | The input columns HOP outputs (`THopPlanData::Outputs`), then `$window_start` if read. Column pruning narrows HOP to what is read above; with nothing read it keeps the time column (#1243). |
 | Columns | lowering | DictString inputs are decoded below HOP (fused with the scan, Scan-fusion); bool columns are refused. A scan that feeds HOP directly stays a plain scan lane: HOP is a host task, not a pipeline step. |
 | Graph spec | `THopNode` (`qdb/scheduler/spec/graph_spec.h`) with `THopPlanData` (`qdb/exec/plan_data.h`) | Time column, time type, layouts, slide, size, offset and the kernel index travel with the spec, so `qdbd` places HOP lanes on any node. |
@@ -149,4 +149,4 @@ Open questions:
    - wait, which is exact and the first step;
    - an idle timeout that leaves it out of the minimum until its next row;
    - a bound from the wall clock, `W = now − lag`, which needs times close to the wall clock.
-2. **Time order within HOP's batches** is a separate issue. Partition lanes give sorted batches, but HOP above a shuffle sees batches of mixed senders (Task graph step, "Time order"). Watermarks do not fix that.
+2. **Time order within HOP's batches** is a separate issue. Partition lanes give sorted batches. HOP above a shuffle sees whole batches of one sender each, interleaved between senders; a batch may join several input batches of its sender, so it is sorted only when the sender's lane is sorted across batches (a Kafka partition lane with event time is, and #1254 checks it; a morsel scan of a table is not). Watermarks do not fix an unsorted lane (#1254 review).
