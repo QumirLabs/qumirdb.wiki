@@ -169,7 +169,8 @@ minus `build rows * 1`, minus `build rows * 2` more unless the probe is already
 work saved above it ([placement across joins](#runtime-filter-placement-across-joins)); the best placement with a positive benefit wins. The
 *filtered-build fallback* admits a build input that has a filter, a row-group
 predicate or a runtime filter use below it when the probe has at least 1,000,000 rows
-and the build at most `0.6 * probe` rows. `Attach` decides joins top-down, so the
+and the build at most `0.6 * probe` rows. The search goes through a join into the inputs whose lost rows
+shrink its output: the preserved ones and the right input of a semi join. `Attach` decides joins top-down, so the
 uses of an enclosing join's filter are already placed: in TPC-DS q95 the outer semi
 join filters `web_returns`, and the join of `ws_wh` with `web_returns` then publishes
 a filter into the `ws_wh` copy (PR #903). `[join] force_runtime_filters = true` bypasses the estimates
@@ -377,7 +378,8 @@ Simplification and Reordering for Query Optimization", ACM TODS 22(1), 1997,
 | `a FULL JOIN b` | any keys | F stays above: both inputs are null-extended |
 | semi and anti joins (`IN`, `EXISTS`, `NOT EXISTS`, `INTERSECT`, `EXCEPT`) | keys of the left input, the only output columns | F may move into the left input |
 | which placement | the candidates from the join down | `0.75` per row at the consumer, minus the work the rejected rows skip above it: `0.5` per row of a filter or projection, `1` of an aggregate, `8` of a crossed join; on equal cost the deeper candidate wins |
-| the work of a crossed join | the join can publish a filter of its own into the same input (inner, semi) | only the rows that filter lets through count (its estimated pass fraction): the others skip the join's work anyway. In TPC-DS q52 the join with `item` filters the scan itself and drops 98% of the rows, so the filter on dates stays on that join's output (also q33, q60) |
+| the work of a crossed join | the join can publish a filter of its own into the same input (inner, semi) | only the rows that filter lets through count (its estimated pass fraction): the others skip the join's work anyway. In TPC-DS q52 the join with `item` filters the scan itself and drops 98% of the rows, so the filter on dates stays on that join's output. In q33 and q60 the join with `date_dim` filters the scan, and the filter on `customer_address` stays on that join's output |
+| | two joins crossed, the upper one with a selective filter of its own | each join counts its own filter only, so the lower join counts for all rows. In `(sales LEFT JOIN returns) JOIN item JOIN customer` with 0.1% of the items, the filter on `customer` goes to the scan, 0.62 -> 0.71 s at SF100. Counting the upper filter for the lower join too mends this query, but q80 loses 0.10 s and q54 0.014 s; not done |
 | | it cannot (the preserved input of a LEFT or anti join, a build over 2,000,000 rows) | all rows of the input count: F goes below (q78, q64) |
 | row groups (above) | the scans below F's deepest placement (`RuntimeFilterScanKeys`) | the same walk: a consumer kept above a join by the cost still skips row groups of a scan below the preserved input |
 

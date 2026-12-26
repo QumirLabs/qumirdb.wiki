@@ -171,7 +171,8 @@ the CTE phase after `PropagateCteDemands`, before `ApplyCteReuse` and `AttachRun
 - *Copy cost*: the definition cost times the lowest share over the reference's filters, where the share is the
   definition's cost with the scans weighted 3 (`ScanWeight`) in which the work at and below the targets stays full
   and each operator above them does its own work for the share of its rows left, over the weighted definition
-  cost. A join is re-costed by `EstimateJoinCost` with its inputs' filtered rows; its output keeps the share of its
+  cost. In both, the work below a join counts only for the rows that the join's own filter lets through
+  (`OwnFilterPassFraction`), the scans in full. A join is re-costed by `EstimateJoinCost` with its inputs' filtered rows; its output keeps the share of its
   larger input (the smaller share on equal row estimates). The scans of a definition read once count (it is
   inlined into every copy); a shared one's reference counts as it is.
 
@@ -183,6 +184,7 @@ the CTE phase after `PropagateCteDemands`, before `ApplyCteReuse` and `AttachRun
 | a shared definition, a reference under a semi or inner join whose other input has few distinct keys | `WHERE k IN (SELECT k FROM c)` over a filtered outer table (TPC-DS q95), `JOIN c ON c.k = d.k` with a filtered dimension `d` (q02, q59) | inlined when the sum of the copy costs (n × definition cost for references without filters) < definition cost + spool cost |
 | the filter stays above the copy's join | a fact ⋈ dimension definition whose dimension filter already drops most fact rows (one month of dates), filtered on another fact key | the rows that the join's own filter drops earn no credit, so the outer filter tests the join's output; the scan and the join run in full and the definition stays materialized |
 | the filter goes below the copy's join to the fact scan | the same with a weak dimension filter (three years of dates) | inlined when the copies are cheaper than the spool: since [#1259](https://github.com/QumirLabs/qumirdb/pull/1259) (in development) this shape runs 9% (SF10) and 17% (SF100) faster than the spool |
+| the same, and the copy's join has a selective filter of its own | `(store_sales LEFT JOIN store_returns) JOIN item` with one category of items (10%), filtered twice on `customer_address` | the rows that the join's own filter drops at the scan are saved in the definition too, so both sides of the comparison are costed without them; materialized (1.08 s, two copies 1.53 s at SF100) |
 | the filter reaches only the build input of the copy's join | fact ⋈ dimension grouped by the dimension key or a dimension attribute, filtered on it (the second review's k4 and k) | no credit above the join: the fact input is still read, shuffled and probed in full, and the costs rate that work low next to the join's output and aggregate; materialized |
 | the copy's join publishes a filter from the filtered input into the other | a statically filtered dimension; with #903 also a runtime-filtered one (q02, q59) | the chained targets get the same pass fraction, so the join's output and the work above it are credited |
 | the filter reaches the scan under an aggregate | per-customer aggregate over `store_sales` filtered on the group key (the third review's n2-n4) | every copy reads the whole scan; with scans weighted 3 the copy costs 0.54-0.72 of the definition, so it stays materialized |
