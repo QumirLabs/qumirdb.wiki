@@ -401,7 +401,7 @@ rounds x 3 hot runs in alternating order):
 q38 at SF1 is 6 ms slower (0.020 -> 0.027 s): the `store_sales` branch now waits for the `web_sales` branch that builds
 the new filter, a wait the cost does not price (inner-join crossings have the same gap).
 
-The work of a crossed join is credited since [#1259](https://github.com/QumirLabs/qumirdb/pull/1259) (in development); before it a join earned nothing, and q78's
+The work of a crossed join is credited since [#1259](https://github.com/QumirLabs/qumirdb/pull/1259); before it a join earned nothing, and q78's
 filter stayed above the anti join. The weight `8` against `0.75` is on the safe side of the measured ratio: on TPC-DS SF100 (hpz2, 16
 threads) a scan spends about 3 ns of CPU on one more filter per row, and a row that goes through a join about 100 ns.
 A scan computes every filter for all its rows, also for those an earlier filter dropped
