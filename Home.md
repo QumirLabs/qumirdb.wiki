@@ -18,6 +18,7 @@ Welcome to the qumirdb wiki!
 - [Qumir VM performance on query kernels](Qumir-VM-performance) — TPC-H SF1 profile of the VM backend, measured speedups (register windows, IR passes) and the next steps.
 - [TPC-H SF10 on REAL (f32)](TPC-H-SF10-REAL-f32) — exec time of `float`, `double` and `decimal` data in QumirDB and DuckDB, correctness against DuckDB, the q6 boundary.
 - [TPC-H SF100: CedarDB, DuckDB and QumirDB](TPC-H-SF100-CedarDB) — one x86 host: times per query, what CedarDB keeps in memory between queries, what Parquet in the page cache costs QumirDB, and a wrong Q22 answer in CedarDB.
+- [TPC-DS SF100: CedarDB, DuckDB and QumirDB](TPC-DS-SF100-CedarDB) — the same host: 103 queries, sums and times per query, where QumirDB loses most, and the answers.
 - [CedarDB: strict comparison with an aggregate loses rows](CedarDB-Q22-rounding-bug) — the wrong Q22 answer at SF100: a 16-row example, what is affected, version, data and query parameters for a report.
 - [TPC-H SF10 investigation (2026-11)](TPC-H-SF10-investigation-2026-11) — working notes on the QDB vs DuckDB execution gap, per-query findings and optimizer ideas from the `optimizer-experiments` branch.
 - [Lean proofs](Lean-proofs) — what QumirLabs/qumirdb-lean proves, component by component: the theorems, the oz code or C++ model and commit each covers, the assumptions, and how the nightly dump check ties them to qumirdb.
