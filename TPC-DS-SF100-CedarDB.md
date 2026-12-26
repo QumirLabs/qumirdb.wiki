@@ -50,10 +50,11 @@ The ten queries where QumirDB loses most to DuckDB hold 46 of the 73 seconds:
 | Engine | Scale | Result |
 |---|---|---|
 | CedarDB | SF1, SF10 | all 103 equal DuckDB |
-| CedarDB | SF100 | 101 equal; q65 and q49 differ where the query does not fix the answer |
+| CedarDB | SF100 | 101 equal; q65 differs where the query does not fix the answer, in q49 the difference comes from DuckDB |
 
 - q65 sorts by store name and item description and takes 100 rows. Only its last group of equal keys differs, the one that the limit cuts.
-- q49 ranks ratios of `DOUBLE` sums, so a last digit moves a rank.
+- q49: 26 rows differ in `currency_rank`, by 1 to 4. CedarDB gives the same ranks as QumirDB: both divide the decimals exactly,
+  while DuckDB divides them as `DOUBLE`, which splits some equal quotients.
 - Integer division: CedarDB follows PostgreSQL (`5 / 2 = 2`), DuckDB gives 2.5 by default, and QumirDB does too.
   It changes the answers of q21, q34, q73, q78 and q83, so DuckDB ran with `integer_division=true`. For QumirDB this is issue #1135.
 
