@@ -102,7 +102,7 @@ A *stream* is an unbounded source: a table whose `ITable::IsStream()` is true, s
 | Outer join with a table | Unchanged. | Only with the stream on the preserved side; without an equality key, only as the left input of `LEFT JOIN`. | The same. |
 | Join of two streams, any windowing | — | Not supported. | Not supported. |
 | Join with HOP over a table | HOP on both sides: not supported. | Not supported: the windows would follow the table's time. | HOP on both sides: not supported. |
-| Aggregate | Unchanged. | Not supported: it never finishes. | Allowed when HOP's time traces to a stream column (#1258, Watermarks below): the windowed sink sends each window that the watermark closes. Only filters and projections may read its output; `ORDER BY`, `LIMIT`, a join or another aggregate above it are refused. `COUNT(DISTINCT)` and grouping sets are refused. |
+| Aggregate | Unchanged. | Not supported: it never finishes. | Allowed when HOP's time traces to a stream column (#1258, Watermarks below): the windowed sink sends each window that the watermark closes. Only filters and projections may read its output; `ORDER BY`, `LIMIT`, a join, a subquery or another aggregate above it are refused. `COUNT(DISTINCT)` and grouping sets are refused. |
 | Sort, `ORDER BY`, `LIMIT`, `DISTINCT`, window functions, set operations, subqueries over it | Unchanged. | Not supported ("… over a stream"). | Not supported ("… over HOP"). |
 
 | Part | Where | Rule |
