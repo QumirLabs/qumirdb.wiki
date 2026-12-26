@@ -48,7 +48,7 @@ Support grows step by step. Constructs not listed as supported are refused with 
 | An input column named `window_start` or `window_end` | Refused: it would clash with the window column. |
 | Two HOPs without aliases | Refused, "HOP on both sides of a join is not supported", as two HOPs with aliases are. qdb accepts duplicate relation names in general (`FROM e JOIN d AS e`), so a table named `hop` next to an unaliased HOP is accepted. |
 | HOP over HOP | The inner window columns are input columns of the outer HOP; rename them in a subquery. |
-| `window_end` | `window_start + size`: a projection over HOP that `BuildPlan` drops when nothing reads it; above an aggregate, computed from the window start key. |
+| `window_end` | `window_start + size`: a projection over HOP that column pruning drops when nothing reads it (#1243); above an aggregate, computed from the window start key. |
 | Aggregate over a subquery or CTE that selects the window columns | Needs `GROUP BY s.window_start` for now (#1235). |
 | Internal window column `$window_start` | Its name starts with the byte U+0001, which SQL cannot write (#1237, fixes #1234): a user column named `$window_start` is a different column. EXPLAIN prints the byte as `$`. Every other internal column follows the same scheme (`qdb/plan/internal_names.h`). |
 
@@ -83,7 +83,7 @@ Terms: *windowed* — the rows of HOP through filters, projections and joins wit
 |---|---|---|
 | Lanes | `LowerHop`, `qdb/scheduler/lowering/plan_lowerer.cpp` | One `THopTask` per input lane over a one-to-one connection. The grid is absolute, so the lanes need no exchange and keep the hash partitioning of their input: an aggregate by the window and the input's keys reads them lane to lane. |
 | Time order | `THopTask` | Each batch is windowed on its own and must be sorted by time; nothing checks it. No sort is inserted (owner decision): rows out of order within a batch give an imprecise result. Scans of time-sorted files give sorted batches; shuffled lanes in general do not. |
-| Task rows | `THopOperator::TaskRowType` | The lowered input columns, then `$window_start`. A pipeline below HOP drops the columns only its own steps read, so the task rows may be narrower than the plan type. |
+| Task rows | `THopOperator::TaskRowType` | The input columns HOP outputs (`THopPlanData::Outputs`), then `$window_start` if read. Column pruning narrows HOP to what is read above; with nothing read it keeps the time column (#1243). |
 | Columns | lowering | DictString inputs are decoded below HOP (fused with the scan, Scan-fusion); bool columns are refused. A scan that feeds HOP directly stays a plain scan lane: HOP is a host task, not a pipeline step. |
 | Graph spec | `THopNode` (`qdb/scheduler/spec/graph_spec.h`) with `THopPlanData` (`qdb/exec/plan_data.h`) | Time column, time type, layouts, slide, size, offset and the kernel index travel with the spec, so `qdbd` places HOP lanes on any node. |
 | Streams | — | HOP over a stream, with filters and projections only, lowers: a task keeps nothing across batches, so each batch's windows pass on at once. |
