@@ -131,6 +131,69 @@ A W on port p promises that every later row of p has an event time at or after `
 | `Held` | Rows the kernel holds may still come out with earlier times. | Keeps the bound of that port and retries flush after each execute that asks for input. Drops the bound when the port ends. |
 | `Taken` | The kernel keeps the bound for itself (the windowed sink of stage 4). | Nothing. |
 
+### The four answers in pictures
+
+```
+ a ──► b    a travels first, then b
+ b{7,9}     a batch with rows at event times 7 and 9
+ W10        a watermark: every later row of this lane has a time of 10 or more
+ w0, w5     the HOP windows that start at 0 and at 5
+```
+
+**Passed.** The filter keeps no rows between batches, so no row older than 10 can still come out. The host sends the same W10 on, after `b{9}`, which was pending before it.
+
+```
+                                  ┌──────────────────┐
+ b{7,9} ──► W10 ──► b{11,14} ═══► │ filter           │ ═══► b{9} ──► W10 ──► b{11,14}
+                                  │                  │
+                                  │ flush(0, 10)     │
+                                  │   => Passed      │
+                                  └──────────────────┘
+```
+
+**Held.** Until the table ends, a stored probe row (7, 9) can still meet a new table row, and the pair carries the probe's time, so W10 waits. Once the table has ended, every pair to come reads a new probe row with a time of 10 or more, and the retried flush passes W10. A W of the table side is never passed: the pair's time is the probe's, so the table's clock says nothing about the output.
+
+```
+ probe (stream)  b{7,9} ──► W10 ──► b{11} ══╗
+                                            ║   ┌──────────────────┐
+                                            ╠══►│ hash join        │ ══► output lane
+                                            ║   └──────────────────┘
+ table           t1 ──► t2 ──► end ═════════╝
+
+ step  arrives       kernel                           goes out
+ ────  ────────────  ───────────────────────────────  ────────────────────────────
+ 1     table t1      stores t1                        —
+ 2     probe b{7,9}  stores 7, 9; pairs them with t1  pairs at 7, 9
+ 3     probe W10     flush(probe, 10) => Held         nothing: the host keeps W10
+ 4     table t2      pairs the stored 7, 9 with t2    pairs at 7, 9: older than 10
+ 5     table end     retried flush => Passed          W10
+ 6     probe b{11}   pairs 11 with the table          pairs at 11
+```
+
+**Output** (the windowed aggregate of stage 4). Each flush call fills one output batch. The host pushes it, waiting if the lane is full, and calls flush again with the same bound until the answer is `Passed`, `Held` or `Taken`.
+
+```
+                       ┌──────────────────────────┐
+ b{w0,w5} ──► W10 ═══► │ windowed aggregate       │ ═══► rows of w0 ──► rows of w5
+                       │                          │
+                       │ flush(0, 10) => Output   │ ◄ emits the rows of w0
+                       │ flush(0, 10) => Output   │ ◄ emits the rows of w5
+                       │ flush(0, 10) => Taken    │ ◄ frees w0 and w5; W10 stops
+                       └──────────────────────────┘
+```
+
+**Taken** (stage 4). The final windowed aggregate is the last stage that needs W, so W stops there. Here no window starts before 10, so nothing closes yet.
+
+```
+                                ┌──────────────────────────┐
+ b{w10} ──► W10 ──► b{w15} ═══► │ windowed aggregate       │ ═══► nothing yet
+                                │                          │
+                                │ flush(0, 10) => Taken    │ ◄ no window starts before 10
+                                └──────────────────────────┘
+```
+
+Today only `Passed` and `Held` come from real kernels. `Output` and `Taken` arrive with the windowed sink of stage 4; until then only fake kernels in the tests answer them.
+
 | Stage | W arrives on | Answer | Why |
 |---|---|---|---|
 | Pipeline without a sink | its input | `Passed` | Flush runs only between batches, and the steps keep no rows. |
