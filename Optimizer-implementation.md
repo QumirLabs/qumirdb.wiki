@@ -181,7 +181,8 @@ the CTE phase after `PropagateCteDemands`, before `ApplyCteReuse` and `AttachRun
 | a shared definition without statistics | | materialized |
 | a shared definition, no filter in any reference | | materialized when definition cost + spool cost < n × definition cost |
 | a shared definition, a reference under a semi or inner join whose other input has few distinct keys | `WHERE k IN (SELECT k FROM c)` over a filtered outer table (TPC-DS q95), `JOIN c ON c.k = d.k` with a filtered dimension `d` (q02, q59) | inlined when the sum of the copy costs (n × definition cost for references without filters) < definition cost + spool cost |
-| the filter stays above the copy's join | a fact ⋈ dimension definition whose join output is smaller than the fact scan, filtered on the fact key | the placement score credits no join work, so the filter tests the join's output; the scan and the join run in full and the definition stays materialized |
+| the filter stays above the copy's join | a fact ⋈ dimension definition whose dimension filter already drops most fact rows (one month of dates), filtered on another fact key | the rows that the join's own filter drops earn no credit, so the outer filter tests the join's output; the scan and the join run in full and the definition stays materialized |
+| the filter goes below the copy's join to the fact scan | the same with a weak dimension filter (three years of dates) | inlined when the copies are cheaper than the spool: since [#1259](https://github.com/QumirLabs/qumirdb/pull/1259) (in development) this shape runs 9% (SF10) and 17% (SF100) faster than the spool |
 | the filter reaches only the build input of the copy's join | fact ⋈ dimension grouped by the dimension key or a dimension attribute, filtered on it (the second review's k4 and k) | no credit above the join: the fact input is still read, shuffled and probed in full, and the costs rate that work low next to the join's output and aggregate; materialized |
 | the copy's join publishes a filter from the filtered input into the other | a statically filtered dimension; with #903 also a runtime-filtered one (q02, q59) | the chained targets get the same pass fraction, so the join's output and the work above it are credited |
 | the filter reaches the scan under an aggregate | per-customer aggregate over `store_sales` filtered on the group key (the third review's n2-n4) | every copy reads the whole scan; with scans weighted 3 the copy costs 0.54-0.72 of the definition, so it stays materialized |
@@ -197,9 +198,7 @@ Notes:
   at the deepest one. The review found the fact ⋈ dimension shape above: `store_sales ⋈ date_dim` referenced twice
   under selective `customer` filters was inlined and ran 1.80x master at SF10, 1.89x at SF100 (1.74x and 1.91x
   with `item`); the filter sat on the join's output. Costing at the chosen placement keeps it materialized (1.00x).
-- The placement score charges every row at a target and credits only filter, project and aggregate stages above
-  it, never a join; a deeper filter would save the join's probe and output work. Crediting that is one model for
-  both steps, but it moves filters in many plans; not done.
+- The placement score credits a join above a target since [#1259](https://github.com/QumirLabs/qumirdb/pull/1259) (in development), so both steps see the same work.
 - The second review of #904 (903032ed) found the build-side shape: `store_sales ⋈ date_dim` grouped by
   `d_date_sk` (k4) or `d_week_seq` (k), referenced twice under two month or week filters. The filter landed on
   `date_dim`, the copy was costed at 31% of the definition, and each copy scanned and probed `store_sales` in full:

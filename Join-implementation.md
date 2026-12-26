@@ -165,8 +165,8 @@ SEMI from its right input only); both inputs need a row estimate above zero. The
 the probe input; the pass fraction is `min(1, NDV(build keys) / NDV(probe keys))`,
 doubled when an NDV is approximate; the benefit is `probe rows * (1 - pass) * 2`
 minus `build rows * 1`, minus `build rows * 2` more unless the probe is already
-10x larger, minus `0.75` per row at the consumer, plus the filter/project/aggregate
-work saved above it; the best placement with a positive benefit wins. The
+10x larger, minus `0.75` per row at the consumer, plus the filter/project/aggregate/join
+work saved above it ([placement across joins](#runtime-filter-placement-across-joins)); the best placement with a positive benefit wins. The
 *filtered-build fallback* admits a build input that has a filter, a row-group
 predicate or a runtime filter use below it when the probe has at least 1,000,000 rows
 and the build at most `0.6 * probe` rows. `Attach` decides joins top-down, so the
@@ -376,7 +376,9 @@ Simplification and Reordering for Query Optimization", ACM TODS 22(1), 1997,
 | | keys of `b`, the null-extended input | F stays above: dropping `b` rows turns matched `a` rows into NULL-extended ones, which a NULL-equal key (`INTERSECT`) can match. A parent that rejects the NULLs has already made the join inner (`SimplifyOuterJoins`), and F then enters `b` as through an inner join |
 | `a FULL JOIN b` | any keys | F stays above: both inputs are null-extended |
 | semi and anti joins (`IN`, `EXISTS`, `NOT EXISTS`, `INTERSECT`, `EXCEPT`) | keys of the left input, the only output columns | F may move into the left input |
-| which placement | the candidates from the join down | the same cost as before: `0.75` per row at the consumer minus the filter/project/aggregate work saved above it; a join adds no credit, so on equal row estimates the deeper candidate wins |
+| which placement | the candidates from the join down | `0.75` per row at the consumer, minus the work the rejected rows skip above it: `0.5` per row of a filter or projection, `1` of an aggregate, `8` of a crossed join; on equal cost the deeper candidate wins |
+| the work of a crossed join | the join can publish a filter of its own into the same input (inner, semi) | only the rows that filter lets through count (its estimated pass fraction): the others skip the join's work anyway. In TPC-DS q52 the join with `item` filters the scan itself and drops 98% of the rows, so the filter on dates stays on that join's output (also q33, q60) |
+| | it cannot (the preserved input of a LEFT or anti join, a build over 2,000,000 rows) | all rows of the input count: F goes below (q78, q64) |
 | row groups (above) | the scans below F's deepest placement (`RuntimeFilterScanKeys`) | the same walk: a consumer kept above a join by the cost still skips row groups of a scan below the preserved input |
 
 `JoinKeyInput` in `runtime_filters.cpp` holds the rule; `PlacementCandidates` calls it for every join.
@@ -397,8 +399,13 @@ rounds x 3 hot runs in alternating order):
 q38 at SF1 is 6 ms slower (0.020 -> 0.027 s): the `store_sales` branch now waits for the `web_sales` branch that builds
 the new filter, a wait the cost does not price (inner-join crossings have the same gap).
 
-Open: a join gets no credit in the cost, so q78's filter stays above the anti join; a filter could reach the
-null-extended input through the ON equalities, as `TransferThroughEqualities` does for inner joins.
+The work of a crossed join is credited since [#1259](https://github.com/QumirLabs/qumirdb/pull/1259) (in development); before it a join earned nothing, and q78's
+filter stayed above the anti join. The weight `8` against `0.75` is on the safe side of the measured ratio: on TPC-DS SF100 (hpz2, 16
+threads) a scan spends about 3 ns of CPU on one more filter per row, and a row that goes through a join about 100 ns.
+A scan computes every filter for all its rows, also for those an earlier filter dropped
+([#1097](https://github.com/QumirLabs/qumirdb/issues/1097)), so a second filter costs the whole table even when the first one leaves 2% of it.
+
+Open: a filter could reach the null-extended input through the ON equalities, as `TransferThroughEqualities` does for inner joins.
 
 
 ## Row join table
