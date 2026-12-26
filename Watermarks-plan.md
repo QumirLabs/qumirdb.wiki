@@ -133,63 +133,55 @@ A W on port p promises that every later row of p has an event time at or after `
 
 ### The four answers in pictures
 
-```
- a ──► b    a travels first, then b
- b{7,9}     a batch with rows at event times 7 and 9
- W10        a watermark: every later row of this lane has a time of 10 or more
- w0, w5     the HOP windows that start at 0 and at 5
-```
+Lanes move right, like a conveyor: on a lane, the item farthest right went first. `b{7,9}` is a batch with rows at event times 7 and 9, and `W10` is a watermark of 10: every later row of its lane has a time of 10 or more. `w0` and `w5` are the HOP windows that start at 0 and 5.
 
 **Passed.** The filter keeps no rows between batches, so no row older than 10 can still come out. The host sends the same W10 on, after `b{9}`, which was pending before it.
 
 ```
-                                  ┌──────────────────┐
- b{7,9} ──► W10 ──► b{11,14} ═══► │ filter           │ ═══► b{9} ──► W10 ──► b{11,14}
-                                  │                  │
-                                  │ flush(0, 10)     │
-                                  │   => Passed      │
-                                  └──────────────────┘
+                                 ┌────────────────┐
+── b{11,14} ── W10 ── b{7,9} ──► │ filter         │ ── b{11,14} ── W10 ── b{9} ──►
+                                 │ flush(0, 10)   │
+                                 │   => Passed    │
+                                 └────────────────┘
 ```
 
-**Held.** Until the table ends, a stored probe row (7, 9) can still meet a new table row, and the pair carries the probe's time, so W10 waits. Once the table has ended, every pair to come reads a new probe row with a time of 10 or more, and the retried flush passes W10. A W of the table side is never passed: the pair's time is the probe's, so the table's clock says nothing about the output.
+**Held.** Until the table ends, the stored probe rows 7 and 9 can still pair with a new table row, and a pair carries the probe's time, so W10 waits. Once the table has ended, every pair to come reads a new probe row with a time of 10 or more, and the next flush passes W10. A W of the table side is never passed on: the pair's time is the probe's, so the table's clock says nothing about the output.
 
 ```
- probe (stream)  b{7,9} ──► W10 ──► b{11} ══╗
-                                            ║   ┌──────────────────┐
-                                            ╠══►│ hash join        │ ══► output lane
-                                            ║   └──────────────────┘
- table           t1 ──► t2 ──► end ═════════╝
+probe ── b{11} ── W10 ── b{7,9} ────╗
+                                    ║    ┌───────────┐
+                                    ╠──► │ hash join │ ──► pairs
+                                    ║    └───────────┘
+table ── end ── t2 ── t1 ───────────╝
 
- step  arrives       kernel                           goes out
- ────  ────────────  ───────────────────────────────  ────────────────────────────
- 1     table t1      stores t1                        —
- 2     probe b{7,9}  stores 7, 9; pairs them with t1  pairs at 7, 9
- 3     probe W10     flush(probe, 10) => Held         nothing: the host keeps W10
- 4     table t2      pairs the stored 7, 9 with t2    pairs at 7, 9: older than 10
- 5     table end     retried flush => Passed          W10
- 6     probe b{11}   pairs 11 with the table          pairs at 11
+step  arrives       kernel                           goes out
+────  ────────────  ───────────────────────────────  ────────────────────────────
+1     table t1      stores t1                        -
+2     probe b{7,9}  stores 7, 9, pairs them with t1  pairs at 7, 9
+3     probe W10     flush(probe, 10) => Held         nothing: the host keeps W10
+4     table t2      pairs the stored 7, 9 with t2    pairs at 7, 9, older than 10
+5     table end     flush again => Passed            W10
+6     probe b{11}   pairs 11 with the table          pairs at 11
 ```
 
-**Output** (the windowed aggregate of stage 4). Each flush call fills one output batch. The host pushes it, waiting if the lane is full, and calls flush again with the same bound until the answer is `Passed`, `Held` or `Taken`.
+**Output** (a windowed aggregate). Each flush call fills one output batch. The host pushes it, waiting if the lane is full, and calls flush again with the same bound until the answer is `Passed`, `Held` or `Taken`.
 
 ```
-                       ┌──────────────────────────┐
- b{w0,w5} ──► W10 ═══► │ windowed aggregate       │ ═══► rows of w0 ──► rows of w5
-                       │                          │
-                       │ flush(0, 10) => Output   │ ◄ emits the rows of w0
-                       │ flush(0, 10) => Output   │ ◄ emits the rows of w5
-                       │ flush(0, 10) => Taken    │ ◄ frees w0 and w5; W10 stops
-                       └──────────────────────────┘
+                       ┌────────────────────────┐
+── W10 ── b{w0,w5} ──► │ windowed aggregate     │ ── rows of w5 ── rows of w0 ──►
+                       │ flush(0, 10) => Output │ ◄ the rows of w0
+                       │ flush(0, 10) => Output │ ◄ the rows of w5
+                       │ flush(0, 10) => Taken  │ ◄ frees w0 and w5; W10 stops
+                       └────────────────────────┘
 ```
 
-**Taken** (stage 4). The final windowed aggregate is the last stage that needs W, so W stops there. Here no window starts before 10, so nothing closes yet.
+**Taken** (a windowed aggregate). The final windowed aggregate is the last stage that needs W, so W stops there. Here no window starts before 10, so nothing closes yet.
 
 ```
-                                ┌──────────────────────────┐
- b{w10} ──► W10 ──► b{w15} ═══► │ windowed aggregate       │ ═══► nothing yet
-                                │                          │
-                                │ flush(0, 10) => Taken    │ ◄ no window starts before 10
-                                └──────────────────────────┘
+                               ┌────────────────────────┐
+── b{w15} ── W10 ── b{w10} ──► │ windowed aggregate     │ ──► nothing yet
+                               │ flush(0, 10) => Taken  │ ◄ no window starts before 10
+                               └────────────────────────┘
 ```
 
 Today only `Passed` and `Held` come from real kernels. `Output` and `Taken` arrive with the windowed sink of stage 4; until then only fake kernels in the tests answer them.
